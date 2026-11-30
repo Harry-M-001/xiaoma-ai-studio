@@ -59,6 +59,13 @@ DEFAULT_PYTHON_URL = (
     "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
 )
 
+# 随包内置的引擎安装包（清单里 `kind == "python_dep"` 那几项，合计约 18 MB）。
+# 它们决定「本机配音念中文会不会变成乱码」，所以不留给用户自己下：
+# 装进包里，应用里点一下就是「安装」，不用联网。落点在 `backend/vendor/engines/`，
+# 与运行期 `engine_install.vendor_dir()` 是同一个地方。
+VENDOR_TREE = "backend/vendor"
+VENDOR_ENGINES = ROOT / "backend" / "vendor" / "engines"
+
 VERSION_FILE = Path("backend") / "app" / "__init__.py"
 VERSION_RE = re.compile(r"""__version__\s*=\s*['"]([^'"]+)['"]""")
 
@@ -75,6 +82,10 @@ COPY_TREES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # 进包的这一款是保证「烧中文字幕开箱就能用」，不然便携版里字体选择器是空的，
     # 而源码版却是好的——那种「同一功能两种安装方式表现不一样」的坑最难查。
     ("backend/assets", ()),
+    # 随包内置的引擎安装包（配音中文支持那两个 wheel，约 18 MB）：
+    # 「大文件不进仓库、不进便携包」的口径在这里有个例外——这两个包是「中文配音
+    # 能不能用」的前提，而 18 MB 装得下；真正大的是模型（几百 MB），那部分仍走下载。
+    (VENDOR_TREE, ()),
     # 随包文档：`docs/comfyui.md` 与 `docs/comfyui-upscale-workflow.json` 是**功能的一部分**——
     # 放大那条「走你的 ComfyUI」要用户拿这份模板去画布上导入，不进包的话便携版用户
     # 就没法用这条路线（而源码版能用，又是「同一功能两种安装方式不一样」那类坑）。
@@ -517,6 +528,141 @@ def ensure_embed_zip(url: str, cache: Path) -> Path:
     return target
 
 
+def _app_module(name: str):
+    """从 `backend/` 里取一个应用模块（只读清单，不启动服务）。"""
+    backend = str(ROOT / "backend")
+    if backend not in sys.path:
+        sys.path.insert(0, backend)
+    import importlib
+
+    return importlib.import_module(name)
+
+
+def _download_vendor(engine, cache: Path):  # noqa: ANN001, ANN202
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / engine.filename
+    tmp = target.with_name(target.name + ".part")
+    log(f"    下载：{engine.url}")
+    req = urllib.request.Request(
+        engine.url, headers={"User-Agent": "xiaoma-make-portable"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as fh:
+            while True:
+                chunk = resp.read(1 << 16)
+                if not chunk:
+                    break
+                fh.write(chunk)
+    except urllib.error.URLError as exc:
+        tmp.unlink(missing_ok=True)
+        die(
+            f"下载内置包失败：{engine.filename}：{exc}\n"
+            "       请检查网络或代理；也可以手动下载后放进缓存目录：\n"
+            f"       {cache}"
+        )
+    size = tmp.stat().st_size if tmp.exists() else 0
+    if size != engine.size:
+        tmp.unlink(missing_ok=True)
+        die(
+            f"下载到的 {engine.filename} 体积不对：{size}，"
+            f"应当是 {engine.size}（上游可能换了版本，清单要一起更新）"
+        )
+    tmp.replace(target)
+    return target
+
+
+def _read_vendor_manifest() -> dict:
+    path = VENDOR_ENGINES / "MANIFEST.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _trim_wheel(src: Path, dst: Path) -> None:
+    """去掉 wheel 里给 pip 用的 `.data/`（同一批 DLL 的第二份），再写进包里。
+
+    core 包 16.9 MB 里有 8.4 MB 是 `.data/data/Scripts/` 下**与 `sherpa_onnx/lib/`
+    完全重复**的 DLL：只有 `pip install` 会用到它，我们是把包解开直接 import。
+    不带这一份，桌面包才挤得进 Gitee 的 100 MB 单附件上限。
+    代价是文件哈希与上游不同，所以新哈希写进 `MANIFEST.json`，装的时候照样校验。
+    """
+    tmp = dst.with_name(dst.name + ".part")
+    with zipfile.ZipFile(src) as zi, zipfile.ZipFile(
+        tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9
+    ) as zo:
+        for info in zi.infolist():
+            if info.filename.split("/", 1)[0].endswith(".data"):
+                continue
+            zo.writestr(info, zi.read(info.filename))
+    tmp.replace(dst)
+
+
+def ensure_vendor_engines(cache: Path) -> int:
+    """准备「随包内置」的引擎安装包，返回总字节数。
+
+    清单**不在这里抄一份**文件名与 sha256：那唯一的结果是「上游换了版本，包里还是旧包」。
+    所以直接读 `app.services.local_engines` 的清单：下载下来的包先照清单校验（上游哈希），
+    再按需要去掉 pip 专用的重复 DLL，最后把**发出去的那份**的体积与哈希写进 MANIFEST.json
+    ——「内置」不等于「不校验」。
+    """
+    le = _app_module("app.services.local_engines")
+    engines = [e for e in le.ENGINES if e.kind == "python_dep"]
+    if not engines:
+        log("    清单里没有 python_dep，跳过")
+        return 0
+    VENDOR_ENGINES.mkdir(parents=True, exist_ok=True)
+    manifest = _read_vendor_manifest()
+    total = 0
+    for engine in engines:
+        target = VENDOR_ENGINES / engine.filename
+        prev = manifest.get(engine.filename)
+        if (
+            isinstance(prev, dict)
+            and target.is_file()
+            and target.stat().st_size == int(prev.get("bytes") or 0)
+            and str(prev.get("sha256") or "") == le.sha256_file(target)
+        ):
+            log(f"    已就绪（不联网）：{engine.filename}（{human(engine.size)}）")
+            total += engine.size
+            continue
+        source = None
+        for candidate in (
+            ROOT / "backend" / "data" / "engines" / "_downloads" / engine.filename,
+            cache / engine.filename,
+        ):
+            if candidate.is_file() and candidate.stat().st_size == engine.size:
+                source = candidate
+                log(f"    复用本地副本：{candidate}")
+                break
+        if source is None:
+            source = _download_vendor(engine, cache)
+        got = le.sha256_file(source)
+        if not le.digest_matches(engine, got):
+            die(
+                f"内置包校验失败：{source}\n"
+                f"       清单里是 {engine.sha256[:12]}…，这份是 {got[:12]}…。\n"
+                "       删掉它再跑一次（或更新清单里的 sha256 与体积）"
+            )
+        if engine.archive == "wheel":
+            _trim_wheel(source, target)
+            log(f"    去掉 pip 专用重复 DLL：{human(engine.size)} -> "
+                f"{human(target.stat().st_size)}")
+        elif source != target:
+            shutil.copy2(source, target)
+        manifest[engine.filename] = {
+            "bytes": target.stat().st_size,
+            "sha256": le.sha256_file(target),
+        }
+        total += target.stat().st_size
+        log(f"    已放入：{target}（{human(target.stat().st_size)}）")
+    (VENDOR_ENGINES / "MANIFEST.json").write_text(
+        json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    return total
+
+
 def patch_pth(runtime: Path) -> Path:
     """改写 python311._pth：保留原内容，末尾补 site-packages 与 `import site`。
 
@@ -690,6 +836,7 @@ def clean_stage(out: Path) -> None:
         out / "docs",
         out / "backend" / "alembic.ini",
         out / "backend" / "requirements.txt",
+        out / "backend" / "vendor",
         out / "backend" / "__pycache__",
         out / "frontend",
         out / "start.bat",
@@ -856,6 +1003,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         help="若目标 zip 已存在就保留它、跳过压缩（只想刷新解包目录时用）",
     )
     parser.add_argument(
+        "--skip-vendor",
+        action="store_true",
+        help="复用 backend/vendor/engines 里已有的内置包（离线二次打包用）",
+    )
+    parser.add_argument(
         "--cache-dir",
         default="",
         help="下载缓存目录（默认取环境变量 XIAOMA_PORTABLE_CACHE，否则用系统临时目录）",
@@ -891,6 +1043,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---------- 1 源检查
     step(1, "检查源文件与版本号")
+    # 内置包目录构建机上通常还没有：先建出来（内容在第 5 步准备），
+    # 否则源检查会把它当成「缺文件」直接拦下
+    VENDOR_ENGINES.mkdir(parents=True, exist_ok=True)
     check_sources()
     log("")
 
@@ -950,6 +1105,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # ---------- 5 拷贝应用
     step(5, "拷贝应用代码、前端产物与文档")
+    if args.skip_vendor and VENDOR_ENGINES.is_dir() and any(VENDOR_ENGINES.iterdir()):
+        log(f"    跳过内置包准备（--skip-vendor）：{VENDOR_ENGINES}")
+    else:
+        log("    准备随包内置的引擎安装包（配音中文支持）")
+        vendor_bytes = ensure_vendor_engines(cache)
+        log(f"    内置包合计：{human(vendor_bytes)}")
     clean_stage(out)
     copied, copied_bytes = copy_app(out)
     log(f"    共拷贝 {copied} 个文件，{human(copied_bytes)}")

@@ -31,7 +31,8 @@ def test_tool_names_and_tiers_are_well_formed():
     """工具名唯一、权限级别合法、参数是对象、不可逆的必须有预览。"""
     names = [t.name for t in agent_tools.TOOLS]
     assert len(names) == len(set(names)), names
-    assert 8 <= len(names) <= 28, f"工具数量不在合理区间：{len(names)}"
+    # 32 = 原来的 28 个 + 4 个本机工具（默认关时它们不会下发给模型，见 describe()）
+    assert 8 <= len(names) <= 32, f"工具数量不在合理区间：{len(names)}"
     for t in agent_tools.TOOLS:
         assert t.tier in (agent_tools.TIER_READ, agent_tools.TIER_WRITE,
                           agent_tools.TIER_IRREVERSIBLE), t.name

@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,10 +26,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.clock import utcnow
 from app.database import SessionLocal
-from app.models import AgentPrompt, Asset, ComfyWorkflow, ProviderService, Task
+from app.models import AgentPrompt, Asset, ComfyWorkflow, ProjectShot, ProviderService, Task
 from app.providers.base import AdapterError, AudioRef, is_transient_network_error
 from app.providers.comfyui import ComfyUIAdapter, ComfyOutputFile
-from app.services import doc_service, ffmpeg_service, log_service, patrol, provider_store, storage, style_service
+from app.services import (
+    doc_service,
+    ffmpeg_service,
+    log_service,
+    patrol,
+    provider_store,
+    speech,
+    storage,
+    style_service,
+    subtitles,
+    transitions,
+)
 from app.services.comfy_workflow_service import apply_params
 
 logger = logging.getLogger("xiaoma.runner")
@@ -166,6 +178,41 @@ def _probe_seconds(meta: dict) -> int | None:
     """ffprobe 的时长是浮点秒（6.1875）；`Asset.duration` 是整数列，落库前先取整。"""
     value = meta.get("duration")
     return int(round(float(value))) if value else None
+
+
+async def _film_dialogue(db: AsyncSession, project_id: int | None, assets: list[Asset]) -> list[str]:
+    """每一段视频对应的字幕文字：取自分镜表里这一镜的「台词」。
+
+    链路是「资产 → 它的任务 → 任务上的镜号 → `ProjectShot.dialogue`」：
+    逐镜出片时每一镜是一个任务，镜号写在任务参数里，而台词只存在分镜表那张表里。
+    说话人标签（「小焰：」）**去掉**再上屏——那是给配音挑音色用的，不是字幕内容。
+    找不到台词的那一段返回空串，由 `subtitles.cues_from_spans` 跳过。
+    """
+    task_ids = [a.task_id for a in assets if a.task_id]
+    nos: dict[int, str] = {}
+    if task_ids:
+        rows = (await db.execute(select(Task).where(Task.id.in_(task_ids)))).scalars().all()
+        for row in rows:
+            try:
+                params = json.loads(row.params_json or "{}")
+            except ValueError:
+                continue
+            no = str(params.get("shot_no") or "").strip()
+            if no:
+                nos[row.id] = no
+    texts: dict[str, str] = {}
+    if project_id and nos:
+        shots = (await db.execute(
+            select(ProjectShot).where(
+                ProjectShot.project_id == project_id,
+                ProjectShot.shot_no.in_(set(nos.values())),
+            )
+        )).scalars().all()
+        for shot in shots:
+            lines = [body for _who, body in speech.dialogue_segments(shot.dialogue) if body]
+            if lines:
+                texts[shot.shot_no] = "\n".join(lines)
+    return [texts.get(nos.get(a.task_id or 0), "") for a in assets]
 
 
 async def _load_audio_ref(db: AsyncSession, params: dict) -> AudioRef | None:
@@ -1112,6 +1159,7 @@ class TaskRunner:
 
         不占生成闸机：它不是一次模型调用，几秒钟就完；排队等信息生成没有意义。
         """
+        workdirs: list[Path] = []
         try:
             async with SessionLocal() as db:
                 task = await db.get(Task, task_id)
@@ -1127,11 +1175,84 @@ class TaskRunner:
                 if len(assets) < 2:
                     raise RuntimeError("有视频资产已被删除，无法合成成片")
                 paths = [storage.abs_path(a.filename) for a in assets]
+
+                # 后期参数与导演台共用同一套口径（见 `transitions.py` / `subtitles.py`）
+                key = transitions.sanitize_key(params.get("transition"))
+                seconds = transitions.sanitize_seconds(params.get("transition_seconds"))
+                sfx_kind = transitions.sanitize_sfx(params.get("sfx"))
+                sfx_asset_id = params.get("sfx_asset_id")
+                style = str(params.get("subtitle_style") or "").strip()
+                if subtitles.style(style) is None:
+                    style = ""
+                scale = subtitles.sanitize_scale(params.get("subtitle_scale"))
+                project_id = task.canvas_project_id
+
+                durations: list[float] = []
+                infos: list[dict] = []
+                for path in paths:
+                    info = await ffmpeg_service.probe(path)
+                    infos.append(info)
+                    durations.append(float(info.get("duration") or 0))
+                # 转场放不下就**在合并之前**说清楚（拿成片去试只会得到一句 Invalid duration）
+                problem = transitions.check_clips(durations, key, seconds)
+                if problem:
+                    raise RuntimeError(problem)
+
+                # 字幕文字来自分镜表这一镜的「台词」；先取出来，免得合并完了才发现没内容
+                texts = await _film_dialogue(db, project_id, assets) if style else []
+
+                sfx_path: Path | None = None
+                if not transitions.is_cut(key):
+                    if sfx_asset_id:
+                        picked = await db.get(Asset, int(sfx_asset_id))
+                        if picked is None or picked.kind != "audio":
+                            raise RuntimeError("选的那条转场音效不在了，回资产库另挑一条")
+                        sfx_path = storage.abs_path(picked.filename)
+                        if not sfx_path.exists():
+                            raise RuntimeError("选的那条音效文件不在了，换一条再试")
+                    elif sfx_kind:
+                        sfx_path = await ffmpeg_service.synth_sfx(
+                            sfx_kind, transitions.sfx_seconds(seconds)
+                        )
+                        workdirs.append(sfx_path.parent)
+
                 task.status = "processing"
                 task.progress = 5
                 await db.commit()
 
-            out = await ffmpeg_service.merge_videos(paths, transition="cut")
+            out = await ffmpeg_service.merge_videos(
+                paths, transition=key, transition_seconds=seconds, sfx_path=sfx_path
+            )
+            subtitle_note = ""
+            if style:
+                spans = transitions.clip_spans(durations, key, seconds)
+                cues = subtitles.cues_from_spans(spans, texts)
+                problem = subtitles.check_cues(cues)
+                if problem:
+                    # 中间产物没人要：留着只是 storage 里多一份大文件
+                    out.unlink(missing_ok=True)
+                    raise RuntimeError(
+                        "成片节点开了字幕，但" + problem
+                        + "。字幕的文字取自分镜表每镜的「台词」——先补台词，"
+                        "或者把这一栏的字幕改回「不出字幕」再跑"
+                    )
+                meta = await ffmpeg_service.probe(out)
+                ass = subtitles.build_ass(
+                    cues,
+                    style_key=style,
+                    width=int(meta.get("width") or infos[0].get("width") or 1280),
+                    height=int(meta.get("height") or infos[0].get("height") or 720),
+                    size_scale=scale,
+                )
+                burned = await ffmpeg_service.burn_subtitles(
+                    out, ass, font_keys=subtitles.fonts_used(style)
+                )
+                out.unlink(missing_ok=True)
+                out = burned
+                subtitle_note = (
+                    f"{len(cues)} 条 · {str((subtitles.style(style) or {}).get('label') or style)}"
+                )
+
             rel = ffmpeg_service._save_asset_file(out, "mp4")
             meta = await ffmpeg_service.probe(storage.abs_path(rel))
             async with SessionLocal() as db:
@@ -1150,7 +1271,8 @@ class TaskRunner:
                         size=storage.abs_path(rel).stat().st_size,
                         source="merged",
                         task_id=task_id,
-                        prompt=f"{len(assets)} 段 · 按顺序合并",
+                        prompt=(subtitle_note and f"{task.prompt} · 字幕 {subtitle_note}")
+                        or task.prompt or f"{len(assets)} 段 · 按顺序合并",
                         duration=_probe_seconds(meta),
                         width=meta.get("width"),
                         height=meta.get("height"),
@@ -1170,6 +1292,9 @@ class TaskRunner:
                     task.error = str(e) or "成片合成失败"
                     task.completed_at = utcnow()
                     await db.commit()
+        finally:
+            for workdir in workdirs:
+                shutil.rmtree(workdir, ignore_errors=True)
 
     @staticmethod
     def _progress_beat(task_id: int):

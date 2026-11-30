@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { prefs } from "../prefs";
 import { setDraftFirstFrame } from "../promptDraft";
 import type {
   Asset,
@@ -594,6 +595,25 @@ function ClipEditor({ onNavigate }: { onNavigate: (route: string) => void }) {
       const [status, vids] = await Promise.all([api.ffmpegStatus(), api.listDirectorVideos()]);
       setFfmpeg(status);
       setVideos(vids);
+      // 画布「成片」点「送导演台」时只留了资产 id：在这里换成真资产。
+      // **找不到就不加**（被删了 / 不是视频），并说一句——静默忽略会让人以为按钮坏了。
+      const incoming = prefs.draftDirectorClips.take();
+      if (incoming.length) {
+        // 按 incoming 的顺序取：镜头工作台送来的是「按镜号排好的」，时间线要紧跟分镜顺序
+        const byId = new Map(vids.map((v) => [v.id, v] as const));
+        const found = incoming
+          .map((id) => byId.get(id))
+          .filter((v): v is (typeof vids)[number] => Boolean(v));
+        if (found.length) {
+          setClips((prev) => {
+            const seen = new Set(prev.map((c) => c.id));
+            return [...prev, ...found.filter((f) => !seen.has(f.id))];
+          });
+          toast.success(`已把 ${found.length} 段成片放进时间线`);
+        } else {
+          toast.error("要送来的成片没找到（可能已被删除）");
+        }
+      }
     })();
     api
       .transitionOptions()

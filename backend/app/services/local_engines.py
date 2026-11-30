@@ -55,6 +55,8 @@ KIND_LABELS = {
     "tts_runtime": "配音运行时",
     "tts_model": "配音模型",
     "clone_model": "音色克隆",
+    # 中文合成的必需件：命令行传中文会被 Windows 的 ANSI 编码打坏，改走 Python 接口
+    "python_dep": "配音中文支持",
     "upscale": "超分",
     "interpolate": "补帧",
     "subtitle": "去字幕",
@@ -63,6 +65,10 @@ KIND_LABELS = {
 ARCHIVE_LABELS = {
     "tar.bz2": "tar.bz2",
     "zip": "zip",
+    # wheel 就是个 zip：解开就能 import，不需要 pip、不需要联网
+    "wheel": "Python 包（wheel）",
+    # 上游直接给一个文件（如声码器 .onnx）：下载完放进安装目录即可，没有解压这一步
+    "file": "单文件",
     "installer": "安装程序（不代装）",
     # 我们不发这个包：只在门槛够的机器上给个官方地址 + 说清要自己装什么。
     # 与 installer 的区别是**连下载都不给**——权重单独下下来也跑不起来，
@@ -100,6 +106,9 @@ class Engine:
     gpu: str = "any"
     # 依赖的其它引擎（先装运行时再装模型）
     needs: tuple[str, ...] = field(default_factory=tuple)
+    # 装到哪个目录（留空 = 用 key 自己）。几个 wheel 要装进同一个目录时用得上：
+    # 拆成几个目录会破坏 Python 的包布局，import 会找不到子模块。
+    install_into: str = ""
     # 解锁门槛：显存（GB）。>0 表示「这台机器够门槛才显示这一档」（见 `unlocked`）
     min_vram_gb: float = 0.0
 
@@ -184,6 +193,76 @@ ENGINES: tuple[Engine, ...] = (
         needs=("sherpa_tts_runtime",),
     ),
     Engine(
+        key="sherpa_tts_py",
+        label="配音中文支持 · sherpa-onnx（Python 接口）",
+        kind="python_dep",
+        filename="sherpa_onnx-1.13.8-cp311-cp311-win_amd64.whl",
+        url=(
+            "https://files.pythonhosted.org/packages/a8/95/"
+            "9325a66149d5a54c53161eba9ba77f8ea7068dc8f921c3d8b75174261211/"
+            "sherpa_onnx-1.13.8-cp311-cp311-win_amd64.whl"
+        ),
+        size=2283357,
+        sha256="171e6fac715bae20e11829e8dbfc70ed990ede1b35e6332f8121b27691a002de",
+        license="Apache-2.0",
+        homepage="https://github.com/k2-fsa/sherpa-onnx",
+        archive="wheel",
+        marker="_sherpa_onnx*.pyd",
+        install_into="sherpa_tts_py",
+        why="命令行传中文会被 Windows 按系统 ANSI 转一遍，sherpa 又按 UTF-8 解析，"
+        "中文于是变成乱码（实测 16 个汉字只念出 1.25 秒）。改用 Python 接口后"
+        "字符串按 UTF-8 直接进模型。装上它，本机配音的中文才算能用。",
+        note="和上面的 exe 运行时不是二选一：exe 那条路仍留着当回退，这一组只是给中文"
+        "换一个入口。两个包要一起装（本项 + 推理内核），解开后约 28 MB，放在数据目录里。",
+        proof="upstream-digest",
+        gpu="cpu",
+    ),
+    Engine(
+        key="sherpa_tts_py_core",
+        label="配音中文支持 · 推理内核（sherpa-onnx-core）",
+        kind="python_dep",
+        filename="sherpa_onnx_core-1.13.8-py3-none-win_amd64.whl",
+        url=(
+            "https://files.pythonhosted.org/packages/94/38/"
+            "64356ad97f68fffcf01fe7545407ad18a2ea86c1ffae5b0950f7fac73638/"
+            "sherpa_onnx_core-1.13.8-py3-none-win_amd64.whl"
+        ),
+        size=16903581,
+        sha256="5579e80196d516e6dae23c8f629292ce3142ab8869925d32b94612fd86f93733",
+        license="Apache-2.0",
+        homepage="https://github.com/k2-fsa/sherpa-onnx",
+        archive="wheel",
+        marker="sherpa-onnx-c-api.dll",
+        install_into="sherpa_tts_py",
+        why="sherpa-onnx 的 Python 接口本身只有一层壳，真正的推理内核在这个包里。",
+        note="17 MB。和 exe 运行时里的那份是同一条推理代码，只是以 Python 模块的形式给出来。"
+        "它自带 onnxruntime.dll，不用另装 onnxruntime 那个包。",
+        proof="upstream-digest",
+        gpu="cpu",
+        needs=("sherpa_tts_py",),
+    ),
+    Engine(
+        key="zipvoice_vocoder",
+        label="ZipVoice 声码器（vocos 24kHz）",
+        kind="clone_model",
+        filename="vocos_24khz.onnx",
+        url=(
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/"
+            "vocos_24khz.onnx"
+        ),
+        size=54157409,
+        sha256="bcb3b970e384161c4d634f0bb9e999ff1c471b34c9bc0b1049a5014065ed3cc0",
+        license="Apache-2.0",
+        homepage="https://github.com/k2-fsa/sherpa-onnx",
+        archive="file",
+        marker="vocos_24khz.onnx",
+        why="ZipVoice 自己不带声码器：没有这个文件，编码器与解码器跑完也出不了声音。",
+        note="54 MB 的单文件，和模型包分开发布（在 sherpa-onnx 的 vocoder-models 里）。"
+        "清单里单独列一项，是因为「模型下载完了却出不了声」最难排查。",
+        proof="upstream-digest",
+        gpu="cpu",
+    ),
+    Engine(
         key="zipvoice_zh",
         label="ZipVoice 音色克隆模型（int8 蒸馏版）",
         kind="clone_model",
@@ -205,7 +284,8 @@ ENGINES: tuple[Engine, ...] = (
         "参考音频越干净效果越好；背景有噪声时克隆出来的声音也会带上那个噪声。",
         proof="upstream-digest",
         gpu="cpu",
-        needs=("sherpa_tts_runtime",),
+        # 克隆要模型 + 声码器两样都在：少声码器时命令行拼得出来、却出不了声
+        needs=("sherpa_tts_runtime", "zipvoice_vocoder"),
     ),
     Engine(
         key="realesrgan",
@@ -508,6 +588,11 @@ def verdict(engine: Engine, hw: Hardware) -> tuple[str, str]:
         if engine.kind == "subtitle":
             return LEVEL_MANUAL, "见上面的说明：这一档我们不代装。"
         threads = f"{hw.cores} 线程" if hw.cores else "未知线程数"
+        if engine.kind == "python_dep":
+            return LEVEL_OK, (
+                "这是给中文合成换一个入口的组件：不装它，中文经命令行会被系统编码打坏。"
+                "纯 CPU，解开就能用，不需要 pip 也不需要联网。"
+            )
         return (
             LEVEL_OK,
             f"纯 CPU 就能跑（这台机器 {threads}），不用显卡；"
@@ -636,6 +721,10 @@ def assert_consistent() -> None:
         for need in e.needs:
             assert need in _INDEX, f"{e.key} 依赖了一个不存在的引擎：{need}"
             assert need != e.key, f"{e.key} 依赖自己"
+        if e.install_into:
+            assert e.install_into in _INDEX, (
+                f"{e.key} 要装进一个不存在的引擎目录：{e.install_into}"
+            )
 
 
 # --------------------------------------------------------------------------

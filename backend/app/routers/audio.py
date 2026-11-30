@@ -18,11 +18,11 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.deps import get_db, require_auth
-from app.models import ProviderService
+from app.models import Asset, ProviderService
 from app.providers import ark
 from app.providers.base import AdapterError
 from app.schemas import asset_to_out
-from app.services import local_tts, speech, speech_service
+from app.services import local_tts, speech, speech_service, storage
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +37,9 @@ class SpeechIn(BaseModel):
     model_key: str = ""
     voice: str = ""
     speed: float = speech.SPEED_DEFAULT
+    # 音色克隆（本机 ZipVoice）：参考音频取自资产库，参考文本是那段音频的逐字稿
+    ref_audio_asset_id: int | None = None
+    ref_text: str = ""
 
 
 @router.get("/voices")
@@ -61,6 +64,7 @@ async def list_voices(model_key: str = "", db: AsyncSession = Depends(get_db)) -
         "speedDefault": speech.SPEED_DEFAULT,
         "videoRefHint": ark.AUDIO_REF_NO_HINT,
         "local": False,
+        "clone": False,
         "voiceHint": "",
     }
     if not model_key:
@@ -69,6 +73,19 @@ async def list_voices(model_key: str = "", db: AsyncSession = Depends(get_db)) -
     sid_str = str(model_key).split(":", 1)[0]
     row = await db.get(ProviderService, int(sid_str)) if sid_str.isdigit() else None
     if row is None or row.kind != "local_tts":
+        return payload
+
+    if "zipvoice" in str(row.base_url or "").lower():
+        # 克隆模式没有「音色」可选：声音来自用户自己上传的参考音频
+        payload.update(
+            {
+                "presets": [],
+                "local": True,
+                "clone": True,
+                "voiceCount": 0,
+                "voiceHint": local_tts.clone_hint(),
+            }
+        )
         return payload
 
     voices = local_tts.voice_list()
@@ -85,6 +102,17 @@ async def list_voices(model_key: str = "", db: AsyncSession = Depends(get_db)) -
 @router.post("/speech")
 async def synthesize(payload: SpeechIn, db: AsyncSession = Depends(get_db)) -> dict:
     """合成一段语音并落成音频资产，返回资产与这一段的实情（多少字、多长）。"""
+    ref_audio: bytes | None = None
+    ref_name = ""
+    if payload.ref_audio_asset_id is not None:
+        asset = await db.get(Asset, payload.ref_audio_asset_id)
+        if asset is None or asset.kind != "audio":
+            raise HTTPException(status_code=400, detail="参考音频不存在（请重新选一条音频资产）")
+        path = storage.abs_path(asset.filename)
+        if not path.is_file():
+            raise HTTPException(status_code=400, detail="参考音频文件不在了（可能已被删除）")
+        ref_audio = path.read_bytes()
+        ref_name = asset.original_name or asset.filename
     try:
         asset, meta = await speech_service.synthesize_to_asset(
             db,
@@ -93,6 +121,9 @@ async def synthesize(payload: SpeechIn, db: AsyncSession = Depends(get_db)) -> d
             voice=payload.voice,
             speed=payload.speed,
             source="tts",
+            ref_audio=ref_audio,
+            ref_audio_name=ref_name,
+            ref_text=payload.ref_text,
         )
     except AdapterError as e:
         # 上游/配置类问题都是 400：用户改一下就能过，不是服务端故障

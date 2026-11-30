@@ -8,5 +8,8 @@ pydantic-settings==2.7.1
 httpx==0.28.1
 python-multipart==0.0.20
 cryptography==44.0.0
+# Word 附件正文解析（Agent 读用户上传的 .docx）
+python-docx==1.2.0
+# 本地渲染视频（render_motion_video / render_showcase_video）与图像处理
 Pillow==12.2.0
 numpy==2.4.4

@@ -264,6 +264,25 @@ function LocalTtsCard({
               整镜一个人的台词只合成一次，一镜多人的台词按句换音色。
             </div>
           )}
+          {info.chinese && (
+            <div className={"eng-note" + (info.chinese.ready ? " eng-note-ok" : " eng-note-warn")}>
+              中文合成：
+              {info.chinese.ready
+                ? "已装上「配音中文支持」，中文经 Python 接口直接进模型，不会被系统编码打坏。"
+                : (info.chinese.problem || "还没装「配音中文支持」——在下面那一列下载那两项。")
+                  + "不装它的话，中文经命令行会被 Windows 的编码转坏（念出来只剩零星几个字）。"}
+            </div>
+          )}
+          {info.clone && (
+            <div className="eng-note">
+              音色克隆（ZipVoice）：
+              {info.clone.ready
+                ? info.clone.connected
+                  ? "已接入，配音页会多出一个「ZipVoice 音色克隆」模型（用自己的参考音频，不花调用费）。"
+                  : "引擎已就绪，点右边「接成本机配音模型」后可用。"
+                : info.clone.problem || "还没装好——在下面那一列下载 ZipVoice 模型与声码器。"}
+            </div>
+          )}
           {info.ready && info.voices.length > 0 && (
             <details className="eng-voices">
               <summary>看看全部 {info.voiceCount} 个音色</summary>
@@ -349,14 +368,17 @@ function EngineCard({
         ? 100
         : 0;
   const partial = !item.installed && item.archiveBytes > 0 && !item.archiveComplete;
-  // 按钮上写清这一步会做什么：安装程序那一档只把安装包下下来，装与跑都不归我们
-  const downloadLabel = partial
-    ? "接着下载"
-    : item.archive === "installer"
-      ? item.archiveComplete
-        ? "重新下载安装包"
-        : "下载安装包"
-      : "下载并安装";
+  // 按钮上写清这一步会做什么：安装程序那一档只把安装包下下来，装与跑都不归我们；
+  // 内置包（随程序附带）不用等网，所以不写「下载」
+  const downloadLabel = item.bundled
+    ? "一键安装（已随程序附带）"
+    : partial
+      ? "接着下载"
+      : item.archive === "installer"
+        ? item.archiveComplete
+          ? "重新下载安装包"
+          : "下载安装包"
+        : "下载并安装";
 
   return (
     <div className={"card eng-card" + (item.installed ? " on" : "")}>
@@ -373,6 +395,9 @@ function EngineCard({
               {item.levelLabel}
             </span>
             {item.installed && <span className="eng-chip tiny ok">已装好</span>}
+            {item.bundled && !item.installed && (
+              <span className="eng-chip tiny ok">已随程序附带</span>
+            )}
           </div>
           <div className="eng-why">{item.why}</div>
           <div className="eng-note">{item.reason}</div>

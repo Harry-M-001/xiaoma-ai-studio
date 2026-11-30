@@ -252,6 +252,29 @@ export interface AgentWorkspaceMeta {
 }
 
 /**
+ * Agent 的本机能力档位（默认关闭）。
+ *
+ * 三个档 + 一个「关」：关着的时候后端连工具都不下发，所以这里的 `mode` 也决定了
+ * `AgentWorkspaceMeta.tools` 里有没有那四个本机工具。
+ */
+export interface AgentLocalMode {
+  key: string;
+  label: string;
+  hint: string;
+}
+
+export interface AgentLocalStatus {
+  mode: string;
+  modeLabel: string;
+  modes: AgentLocalMode[];
+  /** 工作区绝对路径；没设或设坏了是空串，原因在 `workspaceError` */
+  workspace: string;
+  workspaceError: string;
+  /** 「命令不是沙箱」这句话，界面必须原样显示 */
+  commandWarn: string;
+}
+
+/**
  * dsh sidecar 发起的「跑整图」确认。
  *
  * 它不是在聊天里回的 `need_confirm`，而是 MCP 工具调用挂起后由界面轮询到的；
@@ -395,6 +418,8 @@ export interface SpeechVoices {
   videoRefHint: string;
   /** 这一段是「本机跑」的模型吗（音色清单换成模型自带的那些） */
   local: boolean;
+  /** 音色克隆模式（本机 ZipVoice）：声音来自参考音频，没有可选音色 */
+  clone?: boolean;
   /** 本机模型的音色提示（自带多少个、怎么填）；云端模型是空串 */
   voiceHint: string;
   voiceCount?: number;
@@ -473,6 +498,8 @@ export interface EngineItem {
   archiveBytes: number;
   archiveComplete: boolean;
   archivePath: string;
+  /** 安装包随程序一起附带（便携包 / 桌面版内置）：点一下就是装，不用联网 */
+  bundled: boolean;
   downloading: boolean;
   job: EngineJob | null;
 }
@@ -505,6 +532,22 @@ export interface EngineLocalTts {
   voiceCount: number;
   /** 音色有没有名字：没有时界面上只能按号选（示例文案要跟着变） */
   named: boolean;
+  /** 中文合成组件（Python 接口）：缺了中文会被命令行编码打坏 */
+  chinese?: {
+    ready: boolean;
+    problem: string;
+  };
+  /** 音色克隆（ZipVoice）：装没装好、接没接上，与自带音色分开说 */
+  clone?: {
+    ready: boolean;
+    problem: string;
+    connected: boolean;
+    disabled: boolean;
+    serviceId: number | null;
+    serviceName: string;
+    modelKey: string;
+    hint: string;
+  };
 }
 
 /**
@@ -1751,6 +1794,8 @@ export interface ShotRow {
   dialogue: string;
   /** pending | approved | rejected */
   status: string;
+  /** 这一镜已选用的视频（与画布「定稿」同一份数据；空 = 没选过） */
+  pickedAssetId?: number | null;
   images: ShotCandidate[];
   videos: ShotCandidate[];
 }

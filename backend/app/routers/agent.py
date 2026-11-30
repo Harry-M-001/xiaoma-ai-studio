@@ -26,7 +26,16 @@ from app.deps import get_db
 from app.models import AgentProject, AgentSession, AgentStep, Asset
 from app.providers.base import AdapterError
 from app.schemas import ModelOption
-from app.services import agent_runner, agent_skills, agent_tools, provider_store, storage
+from app.services import (
+    agent_local,
+    agent_runner,
+    agent_skills,
+    agent_tools,
+    config_center_service,
+    harness,
+    provider_store,
+    storage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -217,6 +226,42 @@ async def meta(db: AsyncSession = Depends(get_db)) -> dict:
         "ready": bool(models),
         "problem": "" if models else "还没有可用的文本模型：到「模型服务」接入一个（支持工具调用的最好）。",
     }
+
+
+# ============================================================ 本机能力
+#
+# 三档（只读 / 可读写 / 可运行命令）+ 一个「关」。**默认关**，关着的时候
+# 四个本机工具根本不出现在 `/meta` 的工具清单里（见 `agent_tools._visible`）。
+# 工作区沿用「高级模式」那一份校验与存储，不另立一套（`harness.validate_workspace`）。
+
+
+class LocalAccessIn(BaseModel):
+    """改档位或工作区。两个都可空——只想改其中一项时另一个不必回传。"""
+
+    mode: str | None = None
+    workspace: str | None = None
+
+
+@router.get("/local")
+async def local_status() -> dict:
+    return agent_local.status()
+
+
+@router.post("/local")
+async def update_local(payload: LocalAccessIn, db: AsyncSession = Depends(get_db)) -> dict:
+    if payload.workspace is not None:
+        try:
+            harness.set_workspace(payload.workspace)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.mode is not None:
+        mode = str(payload.mode).strip().lower()
+        if mode not in agent_local.MODES:
+            raise HTTPException(
+                status_code=400, detail="档位只认 off / read / write / exec 四个值"
+            )
+        await config_center_service.set_config_value(db, agent_local.CONFIG_KEY, mode)
+    return agent_local.status()
 
 
 # ============================================================ Agent 项目

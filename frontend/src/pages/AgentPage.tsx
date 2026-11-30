@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  AgentLocalStatus,
   AgentPayload,
   AgentProjectInfo,
   AgentSessionInfo,
@@ -123,6 +124,10 @@ export default function AgentPage({
   const [ctxLoaded, setCtxLoaded] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
+  // 本机能力（默认关）：档位与工作区；改了要重拉工具清单，否则界面还显示旧的那份
+  const [local, setLocal] = useState<AgentLocalStatus | null>(null);
+  const [localBusy, setLocalBusy] = useState(false);
+  const [wsDraft, setWsDraft] = useState("");
   const [thinking, setThinkingState] = useState(true);
   const [schemas, setSchemas] = useState<Record<string, CanvasNodeSchema>>({});
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -155,6 +160,13 @@ export default function AgentPage({
     const [m, ps] = await Promise.all([
       refreshMeta(),
       api.listProjects().catch(() => [] as Project[]),
+      api
+        .agentLocal()
+        .then((l) => {
+          setLocal(l);
+          setWsDraft(l.workspace || "");
+        })
+        .catch(() => setLocal(null)),
     ]);
     setProjects(ps);
     if (!m) return;
@@ -178,6 +190,31 @@ export default function AgentPage({
   useEffect(() => {
     void load();
   }, [load]);
+
+  /**
+   * 改本机能力（档位 / 工作区）。
+   *
+   * 改完必须重拉一次 `meta`：工具清单是后端按档位过滤后下发的，不重拉会一直显示
+   * 旧的那份——用户会以为「开了却没生效」。
+   */
+  const changeLocal = useCallback(
+    async (patch: { mode?: string; workspace?: string }, okText: string) => {
+      if (localBusy) return;
+      setLocalBusy(true);
+      try {
+        const next = await api.setAgentLocal(patch);
+        setLocal(next);
+        setWsDraft(next.workspace || "");
+        await refreshMeta();
+        toast.success(okText);
+      } catch (e) {
+        toast.error(e instanceof Error ? e.message : "保存本机能力设置失败");
+      } finally {
+        setLocalBusy(false);
+      }
+    },
+    [localBusy, refreshMeta, toast],
+  );
 
   /**
    * 侧栏新建了项目：只补一次元数据。
@@ -707,6 +744,14 @@ export default function AgentPage({
                   <RefreshCw size={14} />
                 </button>
               )}
+              {local && local.mode !== "off" && (
+                <span
+                  className="agent-chip"
+                  title={`本机能力：${local.modeLabel}${local.workspace ? `（工作区 ${local.workspace}）` : ""}`}
+                >
+                  本机：{local.modeLabel}
+                </span>
+              )}
               <button
                 className="icon-btn"
                 onClick={() => setHelpOpen(true)}
@@ -1080,9 +1125,63 @@ export default function AgentPage({
                 <p className="agent-help-intro">
                   它能读画布、搭节点、跑整图、查任务与资产。只读的事直接做；会改画布的事可以撤销；
                   花钱的生成默认先停下来，把代价写给你看，点确认才执行。
+                  本机文件与命令**默认关闭**，开了之后只在下面选定的工作区里生效。
                 </p>
                 {meta ? (
                   <>
+                    {local && (
+                      <div className="agent-tools-group">
+                        <div className="agent-tools-title">本机能力（默认关闭）</div>
+                        <div className="agent-tool-row">
+                          <select
+                            className="select"
+                            value={local.mode}
+                            disabled={localBusy}
+                            onChange={(e) => {
+                              const picked = local.modes.find((m) => m.key === e.target.value);
+                              void changeLocal(
+                                { mode: e.target.value },
+                                `本机能力已切到「${picked?.label || e.target.value}」`,
+                              );
+                            }}
+                          >
+                            {local.modes.map((m) => (
+                              <option key={m.key} value={m.key} title={m.hint}>
+                                {m.label}
+                              </option>
+                            ))}
+                          </select>
+                          <span className="agent-tool-desc">
+                            {local.modes.find((m) => m.key === local.mode)?.hint}
+                          </span>
+                        </div>
+                        <div className="agent-tool-row">
+                          <input
+                            className="input"
+                            value={wsDraft}
+                            placeholder="工作区绝对路径，例如 D:\work\demo"
+                            onChange={(e) => setWsDraft(e.target.value)}
+                            disabled={localBusy}
+                          />
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            disabled={localBusy || !wsDraft.trim() || wsDraft.trim() === local.workspace}
+                            onClick={() => void changeLocal({ workspace: wsDraft.trim() }, "工作区已保存")}
+                          >
+                            保存工作区
+                          </button>
+                        </div>
+                        <div className="agent-tool-desc">
+                          {local.workspaceError
+                            ? local.workspaceError
+                            : `工作区：${local.workspace || "（还没设置）"}——读写文件只在这个目录里生效`}
+                        </div>
+                        {local.mode === "exec" && (
+                          <div className="agent-tool-desc">{local.commandWarn}</div>
+                        )}
+                      </div>
+                    )}
                     {(meta.skills || []).length > 0 && (
                       <div className="agent-tools-group">
                         <div className="agent-tools-title">技能（按需加载，{meta.skills.length}）</div>

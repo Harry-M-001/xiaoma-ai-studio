@@ -1,4 +1,4 @@
-"""本机配音的纯口径：装好的目录里有什么、命令行怎么拼、有哪些音色。
+﻿"""本机配音的纯口径：装好的目录里有什么、命令行怎么拼、有哪些音色。
 
 与 `providers/local_tts.py`（跑子进程那一层）分工：这边全是可以在没有引擎的机器上
 测的东西——路径解析、命令行拼装、音色表解析、错误文案。
@@ -333,3 +333,300 @@ def default_threads() -> int:
 
     cores = os.cpu_count() or 2
     return max(1, min(4, cores // 2))
+
+
+# ============================================================ 音色克隆（ZipVoice）
+#
+# 与 Kokoro 最大的不同：**没有「音色表」这回事**，声音来自用户给的一段参考音频。
+# 官方用法要求同时给 `--reference-audio` 与 `--reference-text`，而且参考文本必须
+# 与音频里说的**逐字一致**，否则克隆质量会明显变差（这是上游文档原话）。
+#
+# 另一个坑：ZipVoice 的**声码器不在模型包里**，要单独下一个 `vocos_24khz.onnx`
+# （见 engines 清单里的 `zipvoice_vocoder`）。少这一个文件时命令行能拼出来、
+# 但一跑就报错，所以缺失判据里必须把它算上。
+
+CLONE_MODEL = "zipvoice"
+VOCODER_KEY = "zipvoice_vocoder"
+#: 参考文本上限：过长会拖慢合成，也超出上游示例的范围
+MAX_REFERENCE_TEXT = 500
+#: 合成步数：官方示例用 4；步数越高越慢、质量略好
+DEFAULT_STEPS = 4
+#: 克隆的默认语速。实测这个 int8 模型在 speed=1.0 时中文约 7 字/秒（明显偏快），
+#: 0.8 时约 4.5 字/秒——与参考音频里正常说话的速度（4.1–4.3 字/秒）一致。
+DEFAULT_CLONE_SPEED = 0.8
+
+
+def vocoder_dir() -> Path:
+    return engines_root() / VOCODER_KEY
+
+
+@dataclass(frozen=True)
+class CloneLayout:
+    """ZipVoice 需要的五样东西 + 声码器。缺哪个报哪个，不补默认值。"""
+
+    exe: Path
+    encoder: Path
+    decoder: Path
+    tokens: Path
+    lexicon: Path | None
+    data_dir: Path
+    vocoder: Path
+
+    def missing(self) -> list[str]:
+        gaps: list[str] = []
+        for label, path in (
+            ("可执行文件", self.exe),
+            ("编码器", self.encoder),
+            ("解码器", self.decoder),
+            ("词表", self.tokens),
+            ("声码器（vocos_24khz.onnx）", self.vocoder),
+        ):
+            if not path.is_file():
+                gaps.append(label)
+        if not self.data_dir.is_dir():
+            gaps.append("音素数据目录（espeak-ng-data）")
+        return gaps
+
+
+def resolve_clone_layout() -> CloneLayout | None:
+    """按目录里真实存在的文件拼布局；关键文件缺一个就返回 None。"""
+    exe = find_exe()
+    mdir = model_dir(CLONE_KEY)
+    if exe is None or not mdir.exists():
+        return None
+    encoder = find_model_file(mdir, prefer=("encoder.int8.onnx", "encoder.onnx", "encoder*.onnx"))
+    decoder = find_model_file(mdir, prefer=("decoder.int8.onnx", "decoder.onnx", "decoder*.onnx"))
+    tokens = find_model_file(mdir, prefer=("tokens.txt",))
+    if encoder is None or decoder is None or tokens is None:
+        return None
+    lexicon = find_model_file(
+        mdir, prefer=("lexicon.txt", "lexicon-zh.txt", "lexicon*.txt")
+    )
+    data_candidates = [p for p in sorted(mdir.rglob("espeak-ng-data")) if p.is_dir()]
+    vocoder = find_model_file(vocoder_dir(), prefer=("vocos_24khz.onnx",))
+    return CloneLayout(
+        exe=exe,
+        encoder=encoder,
+        decoder=decoder,
+        tokens=tokens,
+        lexicon=lexicon,
+        data_dir=data_candidates[0] if data_candidates else mdir / "espeak-ng-data",
+        vocoder=vocoder or (vocoder_dir() / "vocos_24khz.onnx"),
+    )
+
+
+def check_clone_ready() -> tuple[bool, str]:
+    """能不能做音色克隆；不能时给一句能照做的话（分清「没装」与「装坏了」）。"""
+    from app.services import local_engines as le
+
+    runtime = le.by_key(RUNTIME_KEY)
+    model = le.by_key(CLONE_KEY)
+    vocoder = le.by_key(VOCODER_KEY)
+    label_rt = runtime.label if runtime else RUNTIME_KEY
+    label_md = model.label if model else CLONE_KEY
+    label_vc = vocoder.label if vocoder else VOCODER_KEY
+    if find_exe() is None:
+        return False, f"还没装「{label_rt}」——到「本机引擎」页下载它"
+    if not model_dir(CLONE_KEY).exists():
+        return False, f"还没装「{label_md}」——到「本机引擎」页下载它"
+    if not vocoder_dir().exists():
+        return False, f"还缺「{label_vc}」——到「本机引擎」页下载它"
+    layout = resolve_clone_layout()
+    if layout is None:
+        return False, (
+            f"「{label_md}」的目录里缺关键文件（编码器 / 解码器 / 词表）——"
+            "可能是下载没完成或解压不完整，到「本机引擎」页删掉重新下一次"
+        )
+    gaps = layout.missing()
+    if gaps:
+        return False, f"还不能克隆，缺：{'、'.join(gaps)}——到「本机引擎」页补下"
+    # 克隆只能走 Python 接口（命令行传中文会被系统编码打坏），所以这一组也算必需件
+    deps_ok, deps_why = python_deps_ready()
+    if not deps_ok:
+        return False, deps_why
+    return True, ""
+
+
+def clone_hint() -> str:
+    """克隆模式在界面上那句说明。"""
+    return (
+        "用你自己的声音克隆：给一段 3–10 秒、背景安静的参考音频，"
+        "再把这段音频里说的原话一字不差地填进来。"
+        "参考文本与音频对不上时不会报错，只是克隆出来的声音会变差。"
+    )
+
+
+def sanitize_reference_text(text: str) -> str:
+    clean = " ".join(str(text or "").split())
+    return clean[:MAX_REFERENCE_TEXT]
+
+
+# ============================================================ 中文合成的第二条路
+#
+# 走 exe 时文本只能从命令行参数进去，而 Windows 会把参数按系统 ANSI（简体中文机器上是
+# GBK）转一遍，sherpa-onnx 又按 UTF-8 解析——结果就是模型拿到一串乱码，念出来只有零星
+# 几个字（实测 16 个汉字只出 1.25 秒音频）。英文不受影响，所以这个坑一直没暴露。
+#
+# 修法不是「猜编码」，而是换入口：装两个 wheel（纯解压，不联网不 pip），
+# 把数据目录加进 sys.path，直接用 Python 接口合成——字符串以 UTF-8 进模型。
+# 两个 wheel 必须解进**同一个目录**（清单里靠 `install_into` 保证）：
+# 它们各自带 `sherpa_onnx/` 的一部分，拆开放包布局就碎了。
+
+PY_DEP_KEYS = ("sherpa_tts_py", "sherpa_tts_py_core")
+PY_DEP_DIR = "sherpa_tts_py"
+_BOOTSTRAPPED = False
+
+
+def python_dep_dir() -> Path:
+    """两个 wheel 合并解压出来的那个目录（装完就是 `sys.path` 里的一项）。"""
+    return engines_root() / PY_DEP_DIR
+
+
+def python_deps_ready() -> tuple[bool, str]:
+    """两个包都解开没有；没有就说清还缺哪一个（用户才知道还要点几次下载）。"""
+    from app.services import local_engines as le
+
+    root = python_dep_dir()
+    missing = []
+    for key in PY_DEP_KEYS:
+        engine = le.by_key(key)
+        if engine is None or not le.marker_hit(engine, root):
+            missing.append(engine.label if engine else key)
+    if not missing:
+        return True, ""
+    return False, "中文合成还缺：" + "、".join(missing) + "——到「本机引擎」页下载"
+
+
+def _bootstrap_python_deps() -> None:
+    global _BOOTSTRAPPED
+    if _BOOTSTRAPPED:
+        return
+    import sys
+
+    path = python_dep_dir()
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+    _BOOTSTRAPPED = True
+
+
+def python_api_ready() -> tuple[bool, str]:
+    ok, why = python_deps_ready()
+    if not ok:
+        return False, why
+    try:
+        _bootstrap_python_deps()
+        import sherpa_onnx  # noqa: F401
+    except Exception as e:  # noqa: BLE001
+        return False, f"配音组件装上了但加载失败：{e}——到「本机引擎」页删掉这两项重下"
+    return True, ""
+
+
+def _read_wav_float(path: Path) -> tuple[list[float], int]:
+    """读 16 bit PCM wav 成 [-1, 1] 的浮点样本（ZipVoice 的参考音频）。"""
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(path), "rb") as f:
+        channels = f.getnchannels()
+        width = f.getsampwidth()
+        rate = f.getframerate()
+        raw = f.readframes(f.getnframes())
+    if width != 2:
+        raise ValueError(f"参考音频位深是 {width * 8} bit，需要 16 bit")
+    data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        data = data.reshape(-1, channels).mean(axis=1)
+    return data.tolist(), rate
+
+
+def _wav_bytes(samples, sample_rate: int) -> bytes:
+    import io
+    import wave
+
+    import numpy as np
+
+    pcm = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
+    with io.BytesIO() as buf:
+        with wave.open(buf, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(int(sample_rate))
+            f.writeframes((pcm * 32767).astype(np.int16).tobytes())
+        return buf.getvalue()
+
+
+def synthesize_python(
+    *,
+    engine: str,
+    text: str,
+    sid: int = 0,
+    speed: float = 1.0,
+    reference_audio: Path | None = None,
+    reference_text: str = "",
+    threads: int = 2,
+) -> bytes:
+    """用 Python 接口合成（引擎与模型文件的判据与 exe 那条路相同）。"""
+    _bootstrap_python_deps()
+    import sherpa_onnx
+
+    if engine == CLONE_KEY:
+        layout = resolve_clone_layout()
+        if layout is None or layout.missing():
+            raise ValueError("ZipVoice 的模型或声码器不完整")
+        model_cfg = sherpa_onnx.OfflineTtsModelConfig(
+            zipvoice=sherpa_onnx.OfflineTtsZipvoiceModelConfig(
+                tokens=str(layout.tokens),
+                encoder=str(layout.encoder),
+                decoder=str(layout.decoder),
+                vocoder=str(layout.vocoder),
+                data_dir=str(layout.data_dir),
+                lexicon=str(layout.lexicon) if layout.lexicon else "",
+            ),
+            num_threads=max(1, int(threads)),
+            provider="cpu",
+        )
+    else:
+        layout = resolve_layout()
+        if layout is None:
+            raise ValueError("Kokoro 的模型文件不完整")
+        model_cfg = sherpa_onnx.OfflineTtsModelConfig(
+            kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
+                model=str(layout.model),
+                voices=str(layout.voices),
+                tokens=str(layout.tokens),
+                # **多语言 Kokoro（>= v1.0）必须给 lexicon 或 lang**，不给会直接报错退出
+                # （实测：「You are using a multi-lingual Kokoro model ... please pass
+                # --kokoro-lexicon or --kokoro-lang」）。这个包的词表是 zh / en-gb / en-us
+                # 三个文件，和 exe 那条路一样按逗号拼进去。
+                lexicon=",".join(str(p) for p in layout.lexicon),
+                data_dir=str(layout.data_dir),
+            ),
+            num_threads=max(1, int(threads)),
+            provider="cpu",
+        )
+    tts = sherpa_onnx.OfflineTts(
+        sherpa_onnx.OfflineTtsConfig(
+            model=model_cfg,
+            # 数字 / 日期 / 电话的中文读法靠这三个 fst（exe 那条路用的是 --tts-rule-fsts，
+            # 这里是同一个东西的 Python 入口）
+            rule_fsts=",".join(str(p) for p in (layout.rule_fsts if engine != CLONE_KEY else ())),
+            max_num_sentences=1,
+        )
+    )
+    if engine == CLONE_KEY:
+        if reference_audio is None:
+            raise ValueError("缺少参考音频")
+        samples, rate = _read_wav_float(reference_audio)
+        audio = tts.generate(
+            text,
+            reference_text,
+            samples,
+            rate,
+            speed=DEFAULT_CLONE_SPEED,
+            num_steps=DEFAULT_STEPS,
+        )
+    else:
+        audio = tts.generate(text, sid=sid, speed=speed)
+    return _wav_bytes(audio.samples, audio.sample_rate)
+

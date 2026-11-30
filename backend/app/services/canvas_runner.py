@@ -25,7 +25,7 @@ import time
 import uuid
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import SessionLocal
@@ -65,6 +65,8 @@ from app.services import (
     storyboard_lint,
     storyboard_sheet,
     style_service,
+    subtitles,
+    transitions,
 )
 from app.services.config_center_service import runtime_value
 from app.services.runner import RESTART_UNKNOWN_ERROR, runner
@@ -1578,12 +1580,46 @@ async def _create_film_task(
             "现在只找到 %d 段。请先把上游视频节点跑出产物，再运行成片。" % len(asset_ids)
         )
 
+    # 转场 / 音效 / 字幕这些「后期参数」跟着节点走，与导演台用同一份清单
+    # （`transitions.py` / `subtitles.py`）：认不出来的值一律退回默认（硬切 / 不出字幕），
+    # 老画布里没有这些字段本来就是这个意思。
+    data = node.get("data") or {}
+    key = transitions.sanitize_key(data.get("transition"))
+    seconds = transitions.sanitize_seconds(data.get("transitionSeconds"))
+    sfx = transitions.sanitize_sfx(data.get("sfx"))
+    sfx_asset_id = data.get("sfxAssetId")
+    style = str(data.get("subtitleStyle") or "").strip()
+    if subtitles.style(style) is None:
+        style = ""
+    scale = subtitles.sanitize_scale(data.get("subtitleScale"))
+
+    bits = [f"成片：{len(asset_ids)} 段视频按顺序合并"]
+    if not transitions.is_cut(key):
+        bits.append(f"转场 {transitions.preset(key)['label']} {seconds:g} 秒")
+        if sfx:
+            bits.append("音效 " + next(
+                p["label"] for p in transitions.SFX_PRESETS if p["key"] == sfx
+            ))
+    if style:
+        bits.append("字幕 " + str((subtitles.style(style) or {}).get("label") or style))
+
     task = Task(
         kind="film",
         status="pending",
         model="local:ffmpeg",
-        prompt=f"成片：{len(asset_ids)} 段视频按顺序合并",
-        params_json=json.dumps({"asset_ids": asset_ids}, ensure_ascii=False),
+        prompt=" · ".join(bits),
+        params_json=json.dumps(
+            {
+                "asset_ids": asset_ids,
+                "transition": key,
+                "transition_seconds": seconds,
+                "sfx": sfx,
+                "sfx_asset_id": int(sfx_asset_id) if sfx_asset_id else None,
+                "subtitle_style": style,
+                "subtitle_scale": scale,
+            },
+            ensure_ascii=False,
+        ),
         canvas_project_id=project_id,
         canvas_node_id=str(node["id"]),
     )
@@ -1838,7 +1874,18 @@ async def list_shots(db: AsyncSession, project_id: int) -> dict:
                 videos_by_no.setdefault(no, []).append(asset_view(a, params))
 
     shots = []
+    # 每镜「已选哪一条视频」与画布上的定稿是**同一份数据**（视频节点的 `data.picks`）：
+    # 工作台里选一次，下游与成片读到的就是同一条，不做第二套选择。
+    picks = picks_of(video) if video is not None else {}
     for r in sorted(rows, key=lambda x: _shot_sort_key(x.shot_no)):
+        picked = picks.get(f"shot:{r.shot_no}")
+        shot_videos = videos_by_no.get(r.shot_no, [])[:4]
+        # 选中的那条排到最前：工作台只展示前几条，选在第四条上的话用户会看不到自己选了什么
+        idx = next((i for i, v in enumerate(shot_videos) if v.get("id") == picked), None)
+        if picked is not None and idx is None:
+            picked = None
+        elif idx:
+            shot_videos.insert(0, shot_videos.pop(idx))
         shots.append(
             {
                 "shotId": r.shot_id,
@@ -1846,8 +1893,9 @@ async def list_shots(db: AsyncSession, project_id: int) -> dict:
                 "heading": r.heading,
                 "dialogue": r.dialogue,
                 "status": r.status,
+                "pickedAssetId": picked,
                 "images": images_by_no.get(r.shot_no, [])[:4],
-                "videos": videos_by_no.get(r.shot_no, [])[:4],
+                "videos": shot_videos,
             }
         )
     return {
@@ -1875,6 +1923,69 @@ async def set_shot_status(
     row.status = status
     await db.commit()
     return {"shotId": row.shot_id, "status": row.status}
+
+
+async def set_shot_pick(
+    db: AsyncSession, project_id: int, shot_id: str, asset_id: int | None
+) -> dict:
+    """这一镜用哪条视频（`asset_id=None` = 取消选择）。
+
+    写的是**视频节点的 `data.picks`**，与画布上的「定稿」同一份数据（键 `shot:<镜号>`）：
+    两处各存一份的话，迟早出现「工作台里选的是 A、成片用的是 B」——这正是这一项要修的问题。
+    选之前校验这条视频确实属于这一镜（按任务参数里的镜号），避免把别的镜的片子挂上来。
+    """
+    row = (
+        await db.execute(
+            select(ProjectShot).where(
+                ProjectShot.project_id == project_id, ProjectShot.shot_id == shot_id
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise ValueError("镜头不存在")
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise ValueError("项目不存在")
+    doc = json.loads(project.canvas_json) if project.canvas_json else {}
+    video, _image = _shot_nodes(doc)
+    if video is None:
+        raise ValueError("这张画布上没有逐镜出片的视频节点，选不了片")
+
+    picks = dict(picks_of(video))
+    key = f"shot:{row.shot_no}"
+    if asset_id is None:
+        picks.pop(key, None)
+    else:
+        asset = await db.get(Asset, int(asset_id))
+        if asset is None or asset.kind != "video":
+            raise ValueError("只能选视频候选")
+        task = await db.get(Task, asset.task_id) if asset.task_id else None
+        params = read_task_params(task) if task is not None else {}
+        if str(params.get("shot_no") or "") != row.shot_no:
+            raise ValueError("这条视频不属于这个镜头，换一条再选")
+        picks[key] = asset.id
+
+    data = {**(video.get("data") or {}), "picks": picks}
+    nodes = [
+        ({**n, "data": data} if str(n.get("id")) == str(video.get("id")) else n)
+        for n in (doc.get("nodes") or [])
+    ]
+    body = json.dumps({**doc, "nodes": nodes}, ensure_ascii=False)
+    # 与保存画布同一条口径：版本号 +1，别处打开的画布会看到「已在别处修改」
+    await db.execute(
+        update(Project)
+        .where(Project.id == project_id)
+        .values(canvas_json=body, canvas_revision=Project.canvas_revision + 1)
+    )
+    await db.commit()
+    await db.refresh(project)
+    # 带回新版本号：前端要把本地的修订号跟上，否则它下一次保存会撞 409
+    return {
+        "shotId": row.shot_id,
+        "shotNo": row.shot_no,
+        "pickedAssetId": picks.get(key),
+        "revision": project.canvas_revision,
+    }
 
 
 def new_run_id() -> str:

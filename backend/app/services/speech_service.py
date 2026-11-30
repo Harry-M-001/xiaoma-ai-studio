@@ -61,6 +61,9 @@ async def synthesize_bytes(
     text: str,
     voice: str = "",
     speed: float = speech.SPEED_DEFAULT,
+    ref_audio: bytes | None = None,
+    ref_audio_name: str = "",
+    ref_text: str = "",
 ) -> tuple[bytes, str, dict]:
     """合成一段语音，回 `(音频字节, content_type, 实情)`。**不落库。**
 
@@ -84,7 +87,13 @@ async def synthesize_bytes(
     resolved = await provider_store.resolve_model(db, model_key, "audio")
     try:
         result = await resolved.adapter.synthesize_speech(
-            model=resolved.model_name, text=clean, voice=clean_voice, speed=clean_speed
+            model=resolved.model_name,
+            text=clean,
+            voice=clean_voice,
+            speed=clean_speed,
+            ref_audio=ref_audio,
+            ref_audio_name=ref_audio_name,
+            ref_text=ref_text,
         )
     finally:
         # 适配器持有 httpx client，用完就关，别把连接攒到进程退出
@@ -113,6 +122,9 @@ async def synthesize_to_asset(
     source: str = "tts",
     name: str = "",
     note: str = "",
+    ref_audio: bytes | None = None,
+    ref_audio_name: str = "",
+    ref_text: str = "",
 ) -> tuple[Asset, dict]:
     """合成一段语音并存成 `kind="audio"` 的资产，返回 (资产, 这一段的实情)。
 
@@ -120,7 +132,14 @@ async def synthesize_to_asset(
     免得界面只能显示一句「成功」——用户想知道的是「念了多少字、多长」。
     """
     data, content_type, info = await synthesize_bytes(
-        db, model_key=model_key, text=text, voice=voice, speed=speed
+        db,
+        model_key=model_key,
+        text=text,
+        voice=voice,
+        speed=speed,
+        ref_audio=ref_audio,
+        ref_audio_name=ref_audio_name,
+        ref_text=ref_text,
     )
     clean = info["text"]
 

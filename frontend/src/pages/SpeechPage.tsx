@@ -3,6 +3,7 @@ import { AudioLines, Download, Music, Settings, Sparkles, Trash2 } from "lucide-
 import { api, cfgString } from "../api";
 import type { Asset, SpeechResult, SpeechVoices, ModelOption } from "../types";
 import { Empty, ModelSelect, Spinner } from "../components/common";
+import AudioRefPicker from "../components/AudioRefPicker";
 import { useToast } from "../components/Toast";
 import { prefs } from "../prefs";
 
@@ -31,6 +32,9 @@ export default function SpeechPage({ onGoSettings }: { onGoSettings: () => void 
   const [voice, setVoice] = useState("");
   const [speed, setSpeed] = useState(1);
   const [busy, setBusy] = useState(false);
+  // 音色克隆（本机 ZipVoice）：参考音频从资产库挑，参考文本必须与音频逐字一致
+  const [refAsset, setRefAsset] = useState<Asset | null>(null);
+  const [refText, setRefText] = useState("");
   // 本次会话生成的几条：方便来回对比不同音色，不用去资产库里翻
   const [results, setResults] = useState<SpeechResult[]>([]);
   const [playing, setPlaying] = useState<number | null>(null);
@@ -98,9 +102,27 @@ export default function SpeechPage({ onGoSettings }: { onGoSettings: () => void 
       toast.error("请先写下要念的内容");
       return;
     }
+    const clone = !!meta?.clone;
+    if (clone) {
+      if (!refAsset) {
+        toast.error("音色克隆要先选一条参考音频（3–10 秒、背景安静）");
+        return;
+      }
+      if (!refText.trim()) {
+        toast.error("请填上参考音频里说的原话（必须逐字一致）");
+        return;
+      }
+    }
     setBusy(true);
     try {
-      const r = await api.speech({ text, model_key: modelKey, voice, speed });
+      const r = await api.speech({
+        text,
+        model_key: modelKey,
+        voice: clone ? "" : voice,
+        speed,
+        ref_audio_asset_id: clone ? refAsset?.id ?? null : null,
+        ref_text: clone ? refText.trim() : "",
+      });
       // 新的排最前：刚生成的那条最可能是要听的那条
       setResults((prev) => [r, ...prev].slice(0, 8));
       toast.success(`配音已生成：${r.chars} 字${r.seconds ? ` / ${r.seconds.toFixed(1)} 秒` : ""}`);
@@ -137,8 +159,9 @@ export default function SpeechPage({ onGoSettings }: { onGoSettings: () => void 
         type="button"
         className={tab === "music" ? "active" : ""}
         onClick={() => setTab("music")}
+        title="音乐生成还没接入，点开只说明计划走的路线"
       >
-        音乐生成
+        音乐生成（未接入）
       </button>
     </div>
   );
@@ -196,56 +219,91 @@ export default function SpeechPage({ onGoSettings }: { onGoSettings: () => void 
             </div>
           </div>
 
-          <div className="field">
-            <label className="field-label">
-              音色
-              <span className="field-hint-inline">
-                {meta?.local
-                  ? "（本机模型的音色：填下面的名字或音色号，留空用第 0 号）"
-                  : "（可留空，用服务默认音色；也可以直接手填别家的音色名）"}
-              </span>
-            </label>
-            <input
-              className="input"
-              value={voice}
-              placeholder={meta?.local ? "留空 = 第 0 号音色" : "留空 = 服务默认音色"}
-              onChange={(e) => setVoice(e.target.value)}
-            />
-            {meta?.voiceHint && <div className="field-hint">{meta.voiceHint}</div>}
-            {meta && meta.presets.length > 0 && (
-              <div className="speech-voices">
-                {meta.presets.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className={`speech-voice${voice === p.id ? " active" : ""}`}
-                    onClick={() => setVoice(voice === p.id ? "" : p.id)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
+          {meta?.clone ? (
+            <>
+              <div className="field">
+                <label className="field-label">
+                  参考音频
+                  <span className="field-hint-inline">（3–10 秒、背景安静最好）</span>
+                </label>
+                <AudioRefPicker
+                  value={refAsset?.id ?? null}
+                  onChange={setRefAsset}
+                  emptyLabel="不选参考音频"
+                  emptyHint="资产库里还没有音频。先到「音频生成」页生成一段，或先把音频上传进资产库。"
+                />
+                {meta.voiceHint && <div className="field-hint">{meta.voiceHint}</div>}
               </div>
-            )}
-          </div>
+              <div className="field">
+                <label className="field-label">
+                  参考音频里说的原话
+                  <span className="field-hint-inline">（必须逐字一致）</span>
+                </label>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  placeholder="例：那还是三十六年前，一九八七年。"
+                  value={refText}
+                  onChange={(e) => setRefText(e.target.value)}
+                />
+              </div>
+            </>
+          ) : (
+            <div className="field">
+              <label className="field-label">
+                音色
+                <span className="field-hint-inline">
+                  {meta?.local
+                    ? "（本机模型的音色：填下面的名字或音色号，留空用第 0 号）"
+                    : "（可留空，用服务默认音色；也可以直接手填别家的音色名）"}
+                </span>
+              </label>
+              <input
+                className="input"
+                value={voice}
+                placeholder={meta?.local ? "留空 = 第 0 号音色" : "留空 = 服务默认音色"}
+                onChange={(e) => setVoice(e.target.value)}
+              />
+              {meta?.voiceHint && <div className="field-hint">{meta.voiceHint}</div>}
+              {meta && meta.presets.length > 0 && (
+                <div className="speech-voices">
+                  {meta.presets.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`speech-voice${voice === p.id ? " active" : ""}`}
+                      onClick={() => setVoice(voice === p.id ? "" : p.id)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
-          <div className="field">
-            <label className="field-label">语速 {speed.toFixed(2)}×</label>
-            <input
-              type="range"
-              min={meta?.speedRange?.[0] ?? 0.5}
-              max={meta?.speedRange?.[1] ?? 2}
-              step={0.05}
-              value={speed}
-              onChange={(e) => setSpeed(Number(e.target.value))}
-            />
-          </div>
+          {!meta?.clone && (
+            <div className="field">
+              <label className="field-label">语速 {speed.toFixed(2)}×</label>
+              <input
+                type="range"
+                min={meta?.speedRange?.[0] ?? 0.5}
+                max={meta?.speedRange?.[1] ?? 2}
+                step={0.05}
+                value={speed}
+                onChange={(e) => setSpeed(Number(e.target.value))}
+              />
+            </div>
+          )}
 
           <button className="btn btn-primary btn-block" onClick={generate} disabled={busy || tooLong}>
             {busy ? <Spinner /> : <AudioLines size={15} />}
             生成并试听
           </button>
           <div className="field-hint">
-            每点一次会真实调用一次语音合成（按所选服务计费），产物会自动收进资产库。
+            {meta?.clone
+              ? "克隆在本机跑，不花调用费；参考音频越干净、参考文本越准，克隆出来的声音越像。"
+              : "每点一次会真实调用一次语音合成（按所选服务计费），产物会自动收进资产库。"}
           </div>
           <audio ref={audioRef} controls className="speech-player" onEnded={() => setPlaying(null)} />
         </div>

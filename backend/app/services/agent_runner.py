@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import AgentProject, AgentSession, AgentStep, Asset, Task
 from app.providers.base import AdapterError
 from app.registry.canvas_nodes import NODE_SCHEMAS
-from app.services import agent_skills, agent_tools, provider_store, storage
+from app.services import agent_local, agent_skills, agent_tools, provider_store, storage
 from app.services.agent_tools import TIER_IRREVERSIBLE, TIER_LABELS, TIER_READ, ToolContext
 
 logger = logging.getLogger("xiaoma.agent")
@@ -173,32 +173,41 @@ _ATTACH_PER_FILE = 6000
 _ATTACH_TOTAL = 12000
 
 
-def _docx_text(data: bytes) -> str:
+def _docx_text(data: bytes) -> tuple[str, str]:
+    """读 Word 正文。返回 (正文, 失败原因)；成功时原因为空串。
+
+    失败原因要单独带出来：以前这里把所有异常吞成空串，用户只看到「正文没有解析出来」，
+    分不清是「文档里本来没字」「文件坏了」还是「没装解析组件」。
+    """
     try:
         import io
 
         from docx import Document
-
+    except ModuleNotFoundError:
+        return "", "缺少 Word 解析组件（python-docx 未安装）"
+    try:
         doc = Document(io.BytesIO(data))
-        return "\n".join(p.text for p in doc.paragraphs if p.text.strip())
     except Exception:  # noqa: BLE001
-        return ""
+        return "", "不是有效的 Word 文档，或文件已损坏"
+    return "\n".join(p.text for p in doc.paragraphs if p.text.strip()), ""
 
 
-def _attachment_text(asset: Asset) -> str:
-    """从资产里尽量读出正文；读不出来就返回空串（由调用方说明原因）。"""
+def _attachment_text(asset: Asset) -> tuple[str, str]:
+    """从资产里尽量读出正文，返回 (正文, 失败原因)；读不出来时正文为空串。"""
     path = storage.abs_path(asset.filename)
     if not path.is_file():
-        return ""
+        return "", "文件已不在数据目录里"
     suffix = path.suffix.lower()
     try:
         if suffix == ".docx":
             return _docx_text(path.read_bytes())
         if suffix in _TEXT_SUFFIXES or (asset.content_type or "").startswith("text/"):
-            return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    return ""
+            return path.read_text(encoding="utf-8", errors="replace"), ""
+    except OSError as e:
+        return "", f"读取文件失败（{e.__class__.__name__}）"
+    if suffix == ".pdf":
+        return "", "PDF 暂不支持解析正文"
+    return "", ""
 
 
 async def describe_attachments(db: AsyncSession, asset_ids: list[int]) -> str:
@@ -229,9 +238,12 @@ async def describe_attachments(db: AsyncSession, asset_ids: list[int]) -> str:
         if asset.kind in ("video", "audio"):
             lines.append(head + f"\n  已存入资产库，可在画布节点或工具里引用（id={asset.id}）。")
             continue
-        text = _attachment_text(asset)
+        text, reason = _attachment_text(asset)
         if not text.strip():
-            lines.append(head + "\n  正文没有解析出来（可能是 PDF / 二进制文档）。需要内容的话，请让用户先导出成 txt 或 md。")
+            if reason:
+                lines.append(head + f"\n  正文读取失败：{reason}。需要内容的话，请让用户另存为 txt 或 md 再传。")
+            else:
+                lines.append(head + "\n  这个文件里没有可提取的文字（例如扫描版文档）。需要内容的话，请让用户导出成 txt 或 md。")
             continue
         room = min(_ATTACH_PER_FILE, max(0, _ATTACH_TOTAL - used))
         snippet = text[:room]
@@ -291,6 +303,8 @@ def build_system_prompt(
         where = "这次会话还没归入任何 Agent 项目（未归档）。"
     mode_block = f"\n\n当前模式：{MODE_RULES[mode]}" if mode in MODE_RULES else ""
     return f"""你是「小马AI工坊」里的通用 Agent。你能调用工坊自己的工具：读画布、搭画布、改节点、连线、预估成本、执行。
+
+{agent_local.prompt_block()}
 
 规矩：
 1. **事实只信工具返回**：不要编造画布 id、节点 id、任务状态或产物；没查过就说没查。

@@ -6,6 +6,7 @@ import type {
   ChatMessage,
   AgentPayload,
   AgentProjectInfo,
+  AgentLocalStatus,
   AgentSessionInfo,
   AgentWorkspaceMeta,
   ChatSession,
@@ -286,6 +287,10 @@ export const api = {
 
   // ---------- Agent 工作台（2.0） ----------
   agentMeta: () => request<AgentWorkspaceMeta>("/api/agent/meta"),
+  /** 本机能力：档位与工作区（默认关；改动后工具清单会跟着变） */
+  agentLocal: () => request<AgentLocalStatus>("/api/agent/local"),
+  setAgentLocal: (payload: { mode?: string; workspace?: string }) =>
+    request<AgentLocalStatus>("/api/agent/local", { method: "POST", body: json(payload) }),
   listAgentProjects: () => request<AgentProjectInfo[]>("/api/agent/projects"),
   createAgentProject: (payload: {
     name: string;
@@ -563,6 +568,17 @@ export const api = {
       `/api/canvas/${projectId}/shots/${encodeURIComponent(shotId)}`,
       { method: "PATCH", body: json({ status }) },
     ),
+  /** 这一镜用哪条视频（null = 取消）；写进视频节点的定稿，与画布同一份数据 */
+  setShotPick: (projectId: number, shotId: string, assetId: number | null) =>
+    request<{
+      shotId: string;
+      shotNo: string;
+      pickedAssetId: number | null;
+      revision: number;
+    }>(`/api/canvas/${projectId}/shots/${encodeURIComponent(shotId)}/pick`, {
+      method: "PATCH",
+      body: json({ asset_id: assetId }),
+    }),
 
   // ---- 用量 ----
   /** 近 N 天的实际请求 / 成败 / 耗时 / 计划与实际对账 / Agent 用量 */
@@ -627,8 +643,14 @@ export const api = {
       modelKey ? `/api/audio/voices?model_key=${encodeURIComponent(modelKey)}` : "/api/audio/voices",
     ),
   /** 合成一段语音：同步返回，产物已落成音频资产 */
-  speech: (payload: { text: string; model_key: string; voice?: string; speed?: number }) =>
-    request<SpeechResult>("/api/audio/speech", { method: "POST", body: json(payload) }),
+  speech: (payload: {
+    text: string;
+    model_key: string;
+    voice?: string;
+    speed?: number;
+    ref_audio_asset_id?: number | null;
+    ref_text?: string;
+  }) => request<SpeechResult>("/api/audio/speech", { method: "POST", body: json(payload) }),
   canvasStatus: (projectId: number) =>
     request<{ nodes: Record<string, CanvasNodeStatus> }>(`/api/canvas/${projectId}/status`),
   getAgentPrompts: () => request<AgentMeta[]>("/api/meta/agent-prompts"),

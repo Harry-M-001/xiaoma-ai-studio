@@ -67,6 +67,12 @@ class ShotRunIn(BaseModel):
     node_id: str | None = None
 
 
+class ShotPickIn(BaseModel):
+    """这一镜用哪条视频；`asset_id=None` = 取消选择。"""
+
+    asset_id: int | None = None
+
+
 @router.get("/contract")
 async def canvas_contract() -> dict:
     """节点契约下发：前端属性面板与连线校验的数据源。"""
@@ -351,6 +357,17 @@ async def run_shot(
         "taskIds": [t.id for t in tasks],
         "taskCount": len(tasks),
     }
+
+
+@router.patch("/{project_id}/shots/{shot_id}/pick")
+async def pick_shot_video(
+    project_id: int, shot_id: str, payload: ShotPickIn, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """选这一镜用哪条视频（或取消）。与画布「定稿」同一份数据，不另存一份。"""
+    try:
+        return await canvas_runner.set_shot_pick(db, project_id, shot_id, payload.asset_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/{project_id}/run-summary")

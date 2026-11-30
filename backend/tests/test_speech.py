@@ -558,7 +558,9 @@ def test_synthesize_stores_an_audio_asset_with_the_upstream_bytes():
         _db_run(scenario)
 
     assert captured["adapter"] == {
-        "model": "tts-1", "text": "黄昏的站台。", "voice": "nova", "speed": 1.5
+        "model": "tts-1", "text": "黄昏的站台。", "voice": "nova", "speed": 1.5,
+        # 音色克隆的三个入参：云端模型这里恒为「没给」，由适配器明确拒绝而不是忽略
+        "ref_audio": None, "ref_audio_name": "", "ref_text": "",
     }, captured["adapter"]
     assert captured["closed"] is True, "适配器没关，httpx 连接会攒到进程退出"
     assert captured["resolve"] == ("7:tts-1", "audio"), "没有按 audio 能力解析模型"

@@ -36,7 +36,7 @@ from app.registry.canvas_nodes import (
     preset_of,
     validate_document,
 )
-from app.services import agent_skills, canvas_agent, canvas_runner, engine_install, local_engines
+from app.services import agent_local, agent_skills, canvas_agent, canvas_runner, engine_install, local_engines
 from app.services import motion_video, provider_store
 
 logger = logging.getLogger("xiaoma.agent")
@@ -87,6 +87,10 @@ class ToolSpec:
     handler: Callable[[ToolContext, dict], Awaitable[dict]]
     # 不可逆工具在「等人确认」时先算一份代价（纯读），给确认弹窗用
     preview: Callable[[ToolContext, dict], Awaitable[dict]] | None = None
+    # 需要哪一档本机能力（read / write / exec）。空串 = 一直可用。
+    # **档位没开时这一条根本不会出现在工具清单里**（见 `_visible`），
+    # 但 `execute` 里还会再挡一次——两道，防的是「只过滤了一处」。
+    requires: str = ""
 
     def openai_schema(self) -> dict:
         return {
@@ -1216,6 +1220,67 @@ async def _store_rendered_video(
             "hint": "成片已由 FFprobe 校验，已加入资产库。若返回数据满足要求，直接交付；无需再调 get_asset。"}
 
 
+# ============================================================ 本机能力
+#
+# 这四个工具只在「本机能力」开到对应档位时才出现在清单里（见 `_visible`）。
+# 路径边界、读写上限、命令超时都在 `agent_local.py` 里判，这里只负责把
+# `LocalError` 翻成模型能照着改的话——本机能力的所有失败都该是「换个路径 / 换个档」。
+
+
+def _local_error(exc: agent_local.LocalError) -> ToolError:
+    return ToolError(str(exc), exc.hint)
+
+
+async def _list_workspace(ctx: ToolContext, args: dict) -> dict:
+    try:
+        data = agent_local.list_dir(args.get("path") or "")
+    except agent_local.LocalError as e:
+        raise _local_error(e) from e
+    return {"ok": True, "data": data}
+
+
+async def _read_workspace_file(ctx: ToolContext, args: dict) -> dict:
+    try:
+        data = agent_local.read_text(args.get("path"))
+    except agent_local.LocalError as e:
+        raise _local_error(e) from e
+    return {"ok": True, "data": data}
+
+
+async def _write_workspace_file(ctx: ToolContext, args: dict) -> dict:
+    try:
+        data = agent_local.write_text(
+            args.get("path"), args.get("content"), append=bool(args.get("append"))
+        )
+    except agent_local.LocalError as e:
+        raise _local_error(e) from e
+    return {"ok": True, "data": data, "hint": "写好了；要确认内容可以再 read_workspace_file 看一眼。"}
+
+
+async def _run_workspace_command(ctx: ToolContext, args: dict) -> dict:
+    try:
+        data = await agent_local.run_command(
+            args.get("command"), timeout=args.get("timeout_seconds")
+        )
+    except agent_local.LocalError as e:
+        raise _local_error(e) from e
+    return {"ok": True, "data": data}
+
+
+async def _preview_workspace_command(ctx: ToolContext, args: dict) -> dict:
+    """确认弹窗里要看见**原命令**与 cwd：不让人凭一句「要跑个命令」就点同意。"""
+    try:
+        cwd = str(agent_local.workspace())
+    except agent_local.LocalError:
+        cwd = ""
+    return {
+        "command": str(args.get("command") or "").strip(),
+        "cwd": cwd,
+        "timeoutSeconds": args.get("timeout_seconds") or int(agent_local.CMD_TIMEOUT_DEFAULT),
+        "warning": "命令不受工作区限制：能读别的目录、联网、删东西",
+    }
+
+
 # ============================================================ 注册表
 
 
@@ -1443,6 +1508,50 @@ TOOLS: tuple[ToolSpec, ...] = (
         _run_node,
         _preview_run_node,
     ),
+    # ---- 本机文件与命令（**默认关**；档位没开时这些条目不会出现在清单里） ----
+    ToolSpec(
+        "list_workspace", "列工作区目录",
+        "列出工作区里的一个目录（名字 / 类型 / 大小），只读。不知道目录里有什么时先调它。",
+        TIER_READ,
+        _obj({"path": {"type": "string", "description": "相对工作区的路径；留空 = 工作区根"}}),
+        _list_workspace,
+        requires="read",
+    ),
+    ToolSpec(
+        "read_workspace_file", "读工作区文件",
+        "读工作区里的一个文本文件（超过 256KB 会截断）。图片 / 音频这类二进制文件会被明确拒绝。",
+        TIER_READ,
+        _obj({"path": {"type": "string"}}, ["path"]),
+        _read_workspace_file,
+        requires="read",
+    ),
+    ToolSpec(
+        "write_workspace_file", "写工作区文件",
+        "在工作区里写一个文本文件（默认覆盖，append=true 时追加）；会自动建父目录。"
+        "只限文本；不许写 .git 目录。",
+        TIER_WRITE,
+        _obj({
+            "path": {"type": "string"},
+            "content": {"type": "string"},
+            "append": {"type": "boolean", "description": "true = 追加到文件末尾"},
+        }, ["path", "content"]),
+        _write_workspace_file,
+        requires="write",
+    ),
+    ToolSpec(
+        "run_workspace_command", "在工作区运行命令",
+        "在工作区里运行一条命令（默认 60 秒超时，最长 300 秒），返回退出码与输出。"
+        "**不可逆、需要用户确认**；命令不受工作区限制（能读别的目录、联网），"
+        "所以只跑确有必要的一条，别拿它当浏览器。",
+        TIER_IRREVERSIBLE,
+        _obj({
+            "command": {"type": "string"},
+            "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 300},
+        }, ["command"]),
+        _run_workspace_command,
+        _preview_workspace_command,
+        requires="exec",
+    ),
 )
 
 _INDEX: dict[str, ToolSpec] = {t.name: t for t in TOOLS}
@@ -1452,8 +1561,17 @@ def by_name(name: str) -> ToolSpec | None:
     return _INDEX.get(str(name or "").strip())
 
 
+def _visible(spec: ToolSpec) -> bool:
+    """这一条现在该不该出现在清单里：本机能力的工具按档位过滤。
+
+    **关掉时要「看不见」，不是「点了再说没开」**：模型看到工具就会去试，
+    白白浪费一轮还容易让用户以为它坏了。`execute` 里另有一道（见那里）。
+    """
+    return not spec.requires or agent_local.allow(spec.requires)
+
+
 def openai_tools() -> list[dict]:
-    return [t.openai_schema() for t in TOOLS]
+    return [t.openai_schema() for t in TOOLS if _visible(t)]
 
 
 def describe() -> list[dict]:
@@ -1462,6 +1580,7 @@ def describe() -> list[dict]:
         {"name": t.name, "label": t.label, "tier": t.tier, "tierLabel": TIER_LABELS.get(t.tier, t.tier),
          "description": t.description}
         for t in TOOLS
+        if _visible(t)
     ]
 
 
@@ -1470,6 +1589,13 @@ async def execute(ctx: ToolContext, name: str, args: dict) -> dict:
     spec = by_name(name)
     if spec is None:
         return {"ok": False, "error": f"没有叫 {name} 的工具", "hint": "只调用工具清单里的名字。"}
+    if not _visible(spec):
+        # 第二道：清单里已经过滤掉了，这里挡住的是「用户中途把档位调低」与历史消息重放
+        return {
+            "ok": False,
+            "error": f"「{spec.label}」需要更高的本机权限（现在不够）",
+            "hint": "到 Agent 页的「本机能力」里调档；关着的时候这类工具不会出现在清单里。",
+        }
     started = time.monotonic()
     try:
         result = await spec.handler(ctx, args)

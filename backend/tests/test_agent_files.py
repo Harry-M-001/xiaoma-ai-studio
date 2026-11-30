@@ -98,3 +98,25 @@ def test_empty_upload_is_rejected():
             await engine.dispose()
 
     asyncio.run(case())
+
+def test_docx_text_reads_paragraphs():
+    import io
+
+    from docx import Document
+
+    doc = Document()
+    doc.add_paragraph("第一段")
+    doc.add_paragraph("第二段")
+    buf = io.BytesIO()
+    doc.save(buf)
+
+    text, reason = agent_runner._docx_text(buf.getvalue())
+    assert reason == "", reason
+    assert "第一段" in text and "第二段" in text
+
+
+def test_docx_text_says_why_when_broken():
+    """坏文件要说明原因，不能像以前那样吞成空串、让人以为文档里没字。"""
+    text, reason = agent_runner._docx_text(b"not a real docx")
+    assert text == ""
+    assert "Word" in reason, reason

@@ -272,6 +272,7 @@ function Shell() {
             projectId={canvasProject.id}
             projectName={canvasProject.name}
             onBack={() => setRoute("projects")}
+            onOpenDirector={() => setRoute("director")}
           />
         ) : null;
       case "chat":

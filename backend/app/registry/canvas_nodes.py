@@ -173,8 +173,8 @@ NODE_SCHEMAS: dict[str, dict] = {
         "category": "video",
         "label": "成片",
         "description": "把上游多段视频按节点从左到右的顺序合成一条成片（本地 ffmpeg，不调用模型、不花钱）；"
-        "跑完可直接预览或下载",
-        "features": ["mergeVideo"],
+        "可以接转场与转场音效、把分镜表的台词烧成字幕，跑完可直接预览、下载或送去导演台细剪",
+        "features": ["mergeVideo", "filmPost"],
         "handles": {
             "targets": [{"id": "in-video", "type": "video"}],
             "sources": [],

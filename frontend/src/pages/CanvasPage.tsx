@@ -82,6 +82,8 @@ import type {
   ShareImportResult,
   ShareLicense,
   StyleOption,
+  SubtitleOptions,
+  TransitionOptions,
 } from "../types";
 import { formatTime, ModelSelect, Spinner } from "../components/common";
 import AudioRefPicker from "../components/AudioRefPicker";
@@ -239,6 +241,8 @@ interface NodePanelCtx {
   renderAnimatic: (id: string) => Promise<CanvasAnimaticReport | null>;
   openPicker: (nodeId: string, slot?: "first" | "last") => void;
   reloadWorkflows: () => Promise<ComfyWorkflow[]>;
+  /** 把成片送去导演台细剪（只带资产 id；导演台自己再查一遍列表） */
+  openDirector: (assetId: number) => void;
 }
 const PanelCtx = createContext<NodePanelCtx | null>(null);
 
@@ -1304,6 +1308,130 @@ function LintDialog({ report, onClose }: { report: CanvasLint; onClose: () => vo
  * 2. **少了哪几镜要说出来**。`skipped` / `truncated` 直接摆在下面，
  *    不然用户会拿一条缺了两镜的样片去判断节奏。
  */
+/**
+ * 成片节点：拼完之后还能做什么（转场 / 转场音效 / 字幕）。
+ *
+ * 三件事全在后端做，而且与导演台**同一份口径**（`transitions.py` / `subtitles.py`）：
+ * 前端只把选项交上去，不自己算时长、不自己排时间轴——算错了用户要等一条成片才知道。
+ *
+ * 字幕的文字不在这里填：它取自分镜表每镜的「台词」（逐镜出片时那一栏才有内容）。
+ * 所以界面上必须把这件事说清楚，否则「选了字幕却没字」会被当成 bug。
+ */
+function FilmSection({ id, data }: { id: string; data: CanvasNodeData }) {
+  const ctx = useContext(PanelCtx);
+  const [trOpts, setTrOpts] = useState<TransitionOptions | null>(null);
+  const [subOpts, setSubOpts] = useState<SubtitleOptions | null>(null);
+
+  useEffect(() => {
+    api.transitionOptions().then(setTrOpts).catch(() => setTrOpts(null));
+    api.subtitleOptions().then(setSubOpts).catch(() => setSubOpts(null));
+  }, []);
+
+  const transition = String(data.transition ?? "cut");
+  const seconds = Number(data.transitionSeconds ?? trOpts?.seconds.default ?? 0.5);
+  const sfx = String(data.sfx ?? "");
+  const style = String(data.subtitleStyle ?? "");
+  const minSec = trOpts?.seconds.min ?? 0.2;
+  const maxSec = trOpts?.seconds.max ?? 2;
+  const pickedStyle = subOpts?.styles.find((s) => s.key === style);
+
+  return (
+    <div className="canvas-sample">
+      <div className="canvas-inline canvas-refhead">
+        <label className="field-label">转场与字幕</label>
+        <span className="canvas-sample-tag">本地 ffmpeg · 不调模型</span>
+      </div>
+      <div className="canvas-float-hint">
+        转场是两段**交叠**，不是插一段新的：三段各 5 秒、转场 0.5 秒，成片是 14 秒。
+        字幕的文字取自分镜表每镜的「台词」——只接了普通视频、上游没有分镜表时，字幕会是空的。
+      </div>
+
+      <div className="canvas-inline canvas-sample-opts">
+        <label>
+          转场
+          <select
+            className="select"
+            value={transition}
+            onChange={(e) => ctx?.updateNode(id, { transition: e.target.value })}
+            title="硬切最快也最不挑素材；其它几种都要重编码"
+          >
+            {(trOpts?.presets ?? [{ key: "cut", label: "硬切", xfade: "", hint: "" }]).map((p) => (
+              <option key={p.key} value={p.key} title={p.hint}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        {transition !== "cut" && (
+          <>
+            <label>
+              转场时长
+              <input
+                className="input"
+                type="number"
+                min={minSec}
+                max={maxSec}
+                step={0.1}
+                value={seconds}
+                onChange={(e) =>
+                  ctx?.updateNode(id, {
+                    transitionSeconds: Math.max(
+                      minSec,
+                      Math.min(maxSec, Number(e.target.value) || minSec),
+                    ),
+                  })
+                }
+                title="必须短于最短那一段，否则那一段会被吃掉"
+              />
+            </label>
+            <label>
+              音效
+              <select
+                className="select"
+                value={sfx}
+                onChange={(e) => ctx?.updateNode(id, { sfx: e.target.value })}
+                title="现场合成的几款（不下载素材）；只在有转场时才响"
+              >
+                {(trOpts?.sfx ?? [{ key: "", label: "不加音效", hint: "" }]).map((p) => (
+                  <option key={p.key} value={p.key} title={p.hint}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </>
+        )}
+        <label>
+          字幕
+          <select
+            className="select"
+            value={style}
+            onChange={(e) => ctx?.updateNode(id, { subtitleStyle: e.target.value })}
+            title="文字取自分镜表的「台词」，说话人标签会自动去掉"
+          >
+            <option value="">不出字幕</option>
+            {(subOpts?.styles ?? []).map((s) => (
+              <option key={s.key} value={s.key} title={s.hint}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {style && subOpts?.problem && (
+        <div className="canvas-float-hint danger">{subOpts.problem}</div>
+      )}
+      {style && !subOpts?.problem && pickedStyle && (
+        <div className="canvas-float-hint">
+          {pickedStyle.hint}（字体：{pickedStyle.fontLabel}
+          {pickedStyle.fontReady ? "" : "，本机还没下好——先去「字幕」页把它下下来"}）
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AnimaticSection({ id, data }: { id: string; data: CanvasNodeData }) {
   const ctx = useContext(PanelCtx);
   const [report, setReport] = useState<CanvasAnimaticReport | null>(null);
@@ -2525,6 +2653,8 @@ function NodeFloatingPanel({ id, data }: { id: string; data: CanvasNodeData }) {
         </div>
       )}
 
+      {features.includes("filmPost") && <FilmSection id={id} data={data} />}
+
       {features.includes("animatic") && <AnimaticSection id={id} data={data} />}
 
       {status?.injectedNames && status.injectedNames.length > 0 && (
@@ -2561,6 +2691,17 @@ function NodeFloatingPanel({ id, data }: { id: string; data: CanvasNodeData }) {
               <a className="btn btn-ghost btn-sm" href={status.assetUrl} target="_blank" rel="noreferrer">
                 查看产物
               </a>
+            )}
+            {/* 成片这一版是在画布上「能看」了，但细剪（转场 / 字幕 / 多版对比）在导演台。
+                没有这个入口，用户得自己去文件管理器找成片再拖进去——多此一举。 */}
+            {status.assetId && String(data.nodeType) === "film" && (
+              <button
+                className="btn btn-ghost btn-sm"
+                onClick={() => ctx?.openDirector(status.assetId as number)}
+                title="把这条成片放进导演台时间线，继续细剪"
+              >
+                <Clapperboard size={13} /> 送导演台
+              </button>
             )}
           </div>
         )}
@@ -2876,7 +3017,17 @@ function AssetPickerDialog({
   );
 }
 
-function CanvasInner({ projectId, projectName, onBack }: { projectId: number; projectName: string; onBack: () => void }) {
+function CanvasInner({
+  projectId,
+  projectName,
+  onBack,
+  onOpenDirector,
+}: {
+  projectId: number;
+  projectName: string;
+  onBack: () => void;
+  onOpenDirector: () => void;
+}) {
   const toast = useToast();
   const { screenToFlowPosition, toObject, setCenter, getZoom, getViewport, setViewport, fitView } =
     useReactFlow();
@@ -3920,6 +4071,19 @@ function CanvasInner({ projectId, projectName, onBack }: { projectId: number; pr
     setDirty(true);
   }, []);
 
+  /**
+   * 镜头工作台选片：服务端已经写进这个节点的 `data.picks` 并把版本号 +1，
+   * 本地这份要同步跟上——只改服务端不改本地，下一次自动保存会拿旧 doc 把定稿抹掉；
+   * 只改本地不跟版本号，下一次保存会被 409 拦下。
+   */
+  const onShotPicked = useCallback(
+    (nodeId: string, shotNo: string, assetId: number | null, revision: number) => {
+      revisionRef.current = revision;
+      pickCandidate(nodeId, `shot:${shotNo}`, assetId);
+    },
+    [pickCandidate],
+  );
+
   // 一个风格套全链：只改支持 styleSelect 的节点，其余节点不动
   const applyStyleToAll = useCallback(
     (key: string) => {
@@ -4102,6 +4266,35 @@ function CanvasInner({ projectId, projectName, onBack }: { projectId: number; pr
     [dirty, projectId, saveDoc, toast, updateNodeData]
   );
 
+  /**
+   * 成片 → 导演台：把这条成片作为素材放进时间线。
+   *
+   * 只传资产 id（`prefs.draftDirectorClips`）：导演台自己会拉视频列表再查一遍，
+   * 于是「资产已经被删了」表现成「没找到」，而不是拿着一个旧 URL 去放黑屏。
+   */
+  const openDirector = useCallback(
+    (assetId: number) => {
+      prefs.draftDirectorClips.set([assetId]);
+      onOpenDirector();
+    },
+    [onOpenDirector],
+  );
+
+  /**
+   * 镜头工作台 → 导演台：一次送多镜。
+   *
+   * 传的是**按镜号排好的 id 数组**，导演台按这个顺序铺时间线，粗剪顺序就和分镜一致；
+   * 这里不排序——顺序由工作台决定（它才知道哪一镜被跳过）。
+   */
+  const openDirectorWith = useCallback(
+    (ids: number[]) => {
+      if (!ids.length) return;
+      prefs.draftDirectorClips.set(ids);
+      onOpenDirector();
+    },
+    [onOpenDirector],
+  );
+
   const panelCtx = useMemo<NodePanelCtx>(
     () => ({
       projectId,
@@ -4124,6 +4317,7 @@ function CanvasInner({ projectId, projectName, onBack }: { projectId: number; pr
       renderAnimatic,
       openPicker,
       reloadWorkflows,
+      openDirector,
     }),
     [
       projectId,
@@ -4146,6 +4340,7 @@ function CanvasInner({ projectId, projectName, onBack }: { projectId: number; pr
       runNode,
       openPicker,
       reloadWorkflows,
+      openDirector,
     ]
   );
 
@@ -4593,7 +4788,12 @@ function CanvasInner({ projectId, projectName, onBack }: { projectId: number; pr
         )}
 
         {shotsOpen && (
-          <ShotWorkbench projectId={projectId} onClose={() => setShotsOpen(false)} />
+          <ShotWorkbench
+            projectId={projectId}
+            onClose={() => setShotsOpen(false)}
+            onSendToDirector={openDirectorWith}
+            onPicked={onShotPicked}
+          />
         )}
 
         {templatesOpen && (
@@ -4693,14 +4893,21 @@ export default function CanvasPage({
   projectId,
   projectName,
   onBack,
+  onOpenDirector,
 }: {
   projectId: number;
   projectName: string;
   onBack: () => void;
+  onOpenDirector: () => void;
 }) {
   return (
     <ReactFlowProvider>
-      <CanvasInner projectId={projectId} projectName={projectName} onBack={onBack} />
+      <CanvasInner
+        projectId={projectId}
+        projectName={projectName}
+        onBack={onBack}
+        onOpenDirector={onOpenDirector}
+      />
     </ReactFlowProvider>
   );
 }

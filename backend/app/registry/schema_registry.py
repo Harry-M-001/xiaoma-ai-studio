@@ -196,6 +196,11 @@ register(
              "value": 0, "sort_order": 2,
              "description": "「运行整图」一次最多调用多少次模型；0 = 不限制。超过时确认弹窗要求再确认一次，"
                             "接口也会拒绝没有确认过的请求（单节点运行不受此限）"},
+            {"key": "agent.local_mode", "group_name": "safety", "label": "Agent 本机能力", "value_type": "string",
+             "value": "off", "sort_order": 3,
+             "description": "off / read / write / exec，默认 off。开启后 Agent 才能在选定工作区里列目录、读文本"
+                            "（read）、写文本文件（write），最后一项还能运行命令（exec，每次都要人点确认，"
+                            "而命令本身不受工作区限制）。一般到 Agent 页的「本机能力」里切，比手填这个键稳"},
             # ---- 在线更新 ----
             {"key": "update.repo", "group_name": "update", "label": "更新源仓库（GitHub）", "value_type": "string",
              "value": "Harry-M-001/xiaoma-ai-studio", "sort_order": 41,

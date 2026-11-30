@@ -123,7 +123,9 @@ def make_zip(version: str) -> Path:
     if zip_path.exists():
         zip_path.unlink()
     print(f"压缩 {APP} -> {zip_path.name}")
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    # compresslevel=9：桌面包已经顶到 Gitee 单附件 100MB 的边缘（内置两个配音包之后
+    # 是 100.8MB），默认的 6 级压缩刚好压不过线。9 级多花十几秒，换回几 MB 余量。
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in APP.rglob("*"):
             if path.is_file():
                 zf.write(path, Path(APP.name) / path.relative_to(APP))

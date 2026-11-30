@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import io
+import json
 import socket
 import sys
 import tempfile
@@ -80,13 +81,24 @@ def test_both_tts_models_share_one_runtime():
 
     「不给下载」那一档不在内：VoxCPM 是另一套技术栈（Python + PyTorch + CUDA），
     与 sherpa-onnx 无关——把它也算进这条的话，这条规则就没法表达「谁靠谁跑」了。
+    声码器（vocos）也不在「模型」之列：它是 ZipVoice 的一个配件，见下一条断言。
     """
     runtime = "sherpa_tts_runtime"
     models = [e for e in le.engines()
-              if e.kind in ("tts_model", "clone_model") and e.archive != "external"]
+              if (e.kind == "tts_model" or e.key == "zipvoice_zh")
+              and e.archive != "external"]
     assert len(models) >= 2, [e.key for e in models]
-    assert all(e.needs == (runtime,) for e in models), [(e.key, e.needs) for e in models]
+    assert all(runtime in e.needs for e in models), [(e.key, e.needs) for e in models]
     assert le.by_key(runtime) is not None
+
+
+def test_zipvoice_also_needs_its_vocoder():
+    """声码器单独发布、单独一个文件：少了它模型装完也出不了声。"""
+    clone = le.by_key("zipvoice_zh")
+    vocoder = le.by_key("zipvoice_vocoder")
+    assert clone is not None and vocoder is not None
+    assert "zipvoice_vocoder" in clone.needs, clone.needs
+    assert vocoder.archive == "file" and vocoder.marker == "vocos_24khz.onnx"
 
 
 def test_the_runtime_marker_is_a_file_name_not_a_path():
@@ -475,14 +487,15 @@ def _engine_for(root: Path, *, marker: str) -> le.Engine:
 
 def _engine(payload: bytes, url: str, *, marker: str = "tool.exe", sha256: str = "",
             size: int = 0, gpu: str = "any", needs: tuple[str, ...] = (),
-            archive: str = "zip", key: str = "fake") -> le.Engine:
+            archive: str = "zip", key: str = "fake",
+            install_into: str = "", filename: str = "fake.zip") -> le.Engine:
     return le.Engine(
-        key=key, label="假引擎", kind="upscale", filename="fake.zip", url=url,
+        key=key, label="假引擎", kind="upscale", filename=filename, url=url,
         size=size or len(payload),
         sha256=sha256 or hashlib.sha256(payload).hexdigest(),
         license="MIT", homepage="https://example.invalid", archive=archive,
         marker=marker, why="测试用", note="测试用", proof="local-download",
-        gpu=gpu, needs=needs,
+        gpu=gpu, needs=needs, install_into=install_into,
     )
 
 
@@ -760,6 +773,115 @@ def test_remove_deletes_both_the_install_and_the_archive():
                 assert not ei.install_dir("fake").exists()
                 assert not ei.archive_path(engine).exists()
                 assert not ei.installed(engine)
+    finally:
+        server.shutdown()
+
+
+def test_removing_one_of_a_shared_install_wipes_the_group():
+    """几个包合并装进同一个目录时，删其中一个等于删整组。
+
+    「只删一半」的表现是界面上说装好了、`import` 却失败——比整组回到「没装」难查得多。
+    同组的压缩包留着：重新点下载会先校验再解压，不用再下一次。
+    """
+    first_payload = _zip_bytes({"a/first.bin": b"A" * 32})
+    second_payload = _zip_bytes({"b/second.bin": b"B" * 32})
+    server_a, url_a = _serve(first_payload)
+    server_b, url_b = _serve(second_payload)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = _engine(first_payload, url_a, key="grp", marker="first.bin")
+            second = _engine(second_payload, url_b, key="grp2", marker="second.bin",
+                             needs=("grp",), install_into="grp", filename="fake2.zip")
+            with _sandbox(root, [first, second]):
+                assert _run_job("grp")["phase"] == "done"
+                assert _run_job("grp2")["phase"] == "done"
+                assert ei.installed(first) and ei.installed(second)
+                # 合并安装：两个包的内容都在同一个目录里
+                assert (ei.install_dir("grp") / "first.bin").is_file()
+                assert (ei.install_dir("grp") / "second.bin").is_file()
+
+                asyncio.run(ei.remove("grp2"))
+
+                assert not ei.installed(first), "同组删了一个，另一个却还算装好"
+                assert not ei.installed(second)
+                assert not ei.install_dir("grp").exists()
+                assert ei.archive_path(first).exists(), "压缩包要留着，重装不用重下"
+    finally:
+        server_a.shutdown()
+        server_b.shutdown()
+
+
+def test_a_bundled_archive_is_installed_without_the_network():
+    """随程序附带的安装包：不联网、照常校验、照常解压。
+
+    「内置」不能是一句口号：内置的那一份也得过 sha256，否则「装好了」这件事没有依据。
+    这一条同时钉住「内置时一个请求都不发」——否则内置就只是「下得快一点」。
+    """
+    payload = _zip_bytes({"bin/tool.exe": b"MZ" * 256})
+    server, url = _serve(payload)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = _engine(payload, url)
+            vendor = root / "vendor"
+            vendor.mkdir()
+            (vendor / engine.filename).write_bytes(payload)
+            real_vendor = ei.vendor_dir
+            ei.vendor_dir = lambda: vendor  # type: ignore[assignment]
+            try:
+                with _sandbox(root, [engine]):
+                    assert ei.bundled_path(engine) is not None
+                    job = _run_job("fake")
+                    assert job["phase"] == "done", job
+                    assert "内置" in (job.get("note") or ""), job
+                    assert ei.installed(engine)
+                    hits = server.RequestHandlerClass.hits
+                    assert hits == 0, f"内置包却发了 {hits} 个请求"
+            finally:
+                ei.vendor_dir = real_vendor  # type: ignore[assignment]
+    finally:
+        server.shutdown()
+
+
+def test_a_trimmed_bundled_archive_is_verified_by_its_manifest():
+    """内置包可能去过 pip 专用的重复 DLL（体积与哈希都与上游不同），仍要照样校验。
+
+    这是「内置」能压进 100 MB 附件上限的前提：core 包里 8.4 MB 是同一批 DLL 的第二份。
+    去掉之后哈希变了，所以构建时把新哈希写进 MANIFEST.json；这里钉住
+    「按 MANIFEST 校验通过、并且真的用了内置的那一份」。
+    """
+    upstream = _zip_bytes({"bin/tool.exe": b"MZ" * 256, "data/dup.bin": b"D" * 1024})
+    bundled = _zip_bytes({"bin/tool.exe": b"MZ" * 256})
+    server, url = _serve(upstream)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = _engine(upstream, url)
+            vendor = root / "vendor"
+            vendor.mkdir()
+            (vendor / engine.filename).write_bytes(bundled)
+            (vendor / "MANIFEST.json").write_text(
+                json.dumps({
+                    engine.filename: {
+                        "bytes": len(bundled),
+                        "sha256": hashlib.sha256(bundled).hexdigest(),
+                    }
+                }),
+                encoding="utf-8",
+            )
+            real_vendor = ei.vendor_dir
+            ei.vendor_dir = lambda: vendor  # type: ignore[assignment]
+            try:
+                with _sandbox(root, [engine]):
+                    assert ei.bundled_path(engine) is not None
+                    job = _run_job("fake")
+                    assert job["phase"] == "done", job
+                    assert ei.installed(engine)
+                    assert server.RequestHandlerClass.hits == 0
+                    assert ei._archive_state(engine)["archiveComplete"], "内置包被当成没下完"
+            finally:
+                ei.vendor_dir = real_vendor  # type: ignore[assignment]
     finally:
         server.shutdown()
 

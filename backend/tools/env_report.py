@@ -49,10 +49,11 @@ RUNTIME_DEPS = [
     "cryptography",
     "Pillow",
     "numpy",
+    "python-docx",
 ]
 
 # 包名与导入名不一致的例外（大多数只是把 - 换成 _）
-_IMPORT_NAME = {"python-multipart": "multipart", "pillow": "PIL"}
+_IMPORT_NAME = {"python-multipart": "multipart", "pillow": "PIL", "python-docx": "docx"}
 
 OK, WARN, ERR = "OK", "警告", "错误"
 

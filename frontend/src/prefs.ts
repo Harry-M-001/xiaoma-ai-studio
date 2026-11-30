@@ -23,6 +23,7 @@ const K = {
   setupDismissed: "xm_setup_dismissed",
   draftPrompt: "xm_draft_prompt",
   draftFirstFrame: "xm_draft_first_frame",
+  draftDirectorClips: "xm_draft_director_clips",
   model: (modality: string) => `xm_model_${modality}`,
   voice: "xm_speech_voice",
   /**
@@ -196,6 +197,28 @@ export const prefs = {
         return d.target === target && typeof d.text === "string" ? d.text : null;
       } catch {
         return null;
+      }
+    },
+  },
+
+  /**
+   * 画布「成片」→ 导演台的传递：成片的资产 id。
+   *
+   * 只传 id 不传整个资产对象：导演台自己会拉视频列表，拿到 id 再查一遍，
+   * 这样「资产已经被删了」会表现成「没找到」，而不是拿着一个旧 URL 去放黑屏。
+   */
+  draftDirectorClips: {
+    set: (ids: number[]) => writeRaw(K.draftDirectorClips, JSON.stringify(ids)),
+    take: (): number[] => {
+      const raw = readRaw(K.draftDirectorClips);
+      if (raw === null) return [];
+      dropRaw(K.draftDirectorClips);
+      try {
+        const v: unknown = JSON.parse(raw);
+        if (!Array.isArray(v)) return [];
+        return v.filter((x): x is number => typeof x === "number" && Number.isFinite(x));
+      } catch {
+        return [];
       }
     },
   },

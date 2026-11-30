@@ -338,6 +338,9 @@ class OpenAICompatAdapter(BaseAdapter):
         text: str,
         voice: str = "",
         speed: float = 1.0,
+        ref_audio: bytes | None = None,
+        ref_audio_name: str = "",
+        ref_text: str = "",
     ) -> SpeechResult:
         """POST {base}/audio/speech（与 OpenAI、硅基流动、各家中转站同一套口径）。
 
@@ -348,6 +351,8 @@ class OpenAICompatAdapter(BaseAdapter):
         - **voice 留空就不带这个字段**：让服务端用它自己的默认音色。硬塞一个
           `alloy` 进去只会让不认这个名字的服务直接报错。
         """
+        if ref_audio:
+            raise unsupported("音色克隆")
         if not self.base_url or not self.api_key:
             raise AdapterError(
                 "该服务尚未填写 Base URL 或 API Key",

@@ -22,26 +22,38 @@ export default function AudioRefPicker({
   value,
   onChange,
   id,
+  emptyLabel,
+  hintText,
+  emptyHint,
 }: {
   value: number | null;
   /** 回调带的是整条资产（不只是 id）：确认弹窗要用它的名字与秒数再摆一次 */
   onChange: (asset: Asset | null) => void;
   /** 面板上的 select 需要一个 id 时才传（画布浮框里用得上） */
   id?: string;
+  /** 空选项的措辞（默认是「不用对白」；克隆参考音频时叫「不选」更合适） */
+  emptyLabel?: string;
+  /** 第二行说明的覆盖值：不传就沿用后端那句「对白时长」提示 */
+  hintText?: string;
+  /** 一条音频都没有时那句话（克隆场景要引导去生成或上传音频） */
+  emptyHint?: string;
 }) {
   const [assets, setAssets] = useState<Asset[] | null>(null);
-  const [hint, setHint] = useState("");
+  const [hint, setHint] = useState(hintText ?? "");
 
   useEffect(() => {
     let alive = true;
     Promise.all([
       api.listAssets({ kind: "audio", limit: 60 }).then((r) => r.items),
-      api.speechVoices().then((v) => v.videoRefHint).catch(() => ""),
+      // 只有没传覆盖值时才去要后端那句提示：克隆场景讲的是时长对不上，不是对白时长
+      hintText === undefined
+        ? api.speechVoices().then((v) => v.videoRefHint).catch(() => "")
+        : Promise.resolve(""),
     ])
       .then(([items, text]) => {
         if (!alive) return;
         setAssets(items);
-        setHint(text);
+        if (!hintText) setHint(text);
       })
       .catch(() => {
         if (alive) setAssets([]);
@@ -59,7 +71,7 @@ export default function AudioRefPicker({
     return (
       <div className="audio-ref-empty">
         <AudioLines size={14} />
-        <span>还没有配音。到「音频生成」页写几句、生成一段，再回来挂到这一镜上。</span>
+        <span>{emptyHint ?? "还没有配音。到「音频生成」页写几句、生成一段，再回来挂到这一镜上。"}</span>
       </div>
     );
   }
@@ -74,7 +86,7 @@ export default function AudioRefPicker({
           onChange(e.target.value ? assets.find((a) => a.id === Number(e.target.value)) ?? null : null)
         }
       >
-        <option value="">不用对白（出无声片子）</option>
+        <option value="">{emptyLabel ?? "不用对白（出无声片子）"}</option>
         {assets.map((a) => (
           <option key={a.id} value={a.id}>
             {a.name || a.prompt || a.original_name}

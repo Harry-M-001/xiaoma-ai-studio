@@ -21,9 +21,14 @@ const STATUS_LABEL: Record<string, string> = {
 export default function ShotWorkbench({
   projectId,
   onClose,
+  onSendToDirector,
+  onPicked,
 }: {
   projectId: number;
   onClose: () => void;
+  onSendToDirector: (assetIds: number[]) => void;
+  /** 选片落库后通知画布：服务端画布已经变了（版本号 +1），本地那份要跟上 */
+  onPicked?: (nodeId: string, shotNo: string, assetId: number | null, revision: number) => void;
 }) {
   const toast = useToast();
   const [table, setTable] = useState<ShotTable | null>(null);
@@ -73,7 +78,33 @@ export default function ShotWorkbench({
     }
   };
 
+  /** 选片：与画布「定稿」同一份数据，下游与成片读到的就是这一条 */
+  const pick = async (shot: ShotRow, assetId: number | null) => {
+    setBusy(shot.shotId);
+    try {
+      const r = await api.setShotPick(projectId, shot.shotId, assetId);
+      // 选片改的是服务端画布：把新版本号与定稿同步给画布，别让下一次保存撞 409
+      const nodeId = table?.videoNodeId;
+      if (nodeId) onPicked?.(nodeId, shot.no, r.pickedAssetId, r.revision);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "选片失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const shots = table?.shots ?? [];
+
+  /**
+   * 送导演台：**按镜号顺序**取每镜的成片——选过的用选的那条，没选过的用最新一条。
+   * 没有视频的镜头跳过（在 footer 里说清跳了几镜），不拿空位去占时间线。
+   */
+  const sendable = shots
+    .map((s) => s.pickedAssetId ?? s.videos[0]?.id ?? 0)
+    .filter((id) => id > 0);
+  const missing = shots.filter((s) => !(s.pickedAssetId ?? s.videos[0]?.id)).length;
+  const pickedCount = shots.filter((s) => s.pickedAssetId).length;
 
   return (
     <Modal
@@ -83,8 +114,18 @@ export default function ShotWorkbench({
       footer={
         <>
           <span className="canvas-dialog-hint">
-            这一版只做「按镜补跑 + 审核」；选好片后在导演台合并成片。
+            {pickedCount > 0 ? `已选 ${pickedCount} 镜；` : ""}
+            {missing > 0 ? `${missing} 镜还没有视频（会跳过）。` : ""}
+            送导演台会按镜号顺序排好，选过的用选的那条、没选过的用最新一条。
           </span>
+          <button
+            className="btn btn-primary btn-sm"
+            disabled={sendable.length === 0 || !!busy}
+            onClick={() => onSendToDirector(sendable)}
+            title="按镜号顺序把成片放进导演台时间线"
+          >
+            <Clapperboard size={13} /> 送导演台（{sendable.length} 镜）
+          </button>
           <button className="btn btn-ghost btn-sm" onClick={onClose}>
             关闭
           </button>
@@ -129,19 +170,39 @@ export default function ShotWorkbench({
                 {s.videos.length === 0 ? (
                   <span className="muted">还没有</span>
                 ) : (
-                  s.videos.slice(0, 3).map((v) => (
-                    <a
-                      key={v.id}
-                      className="shot-video"
-                      href={v.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      title={v.title}
-                    >
-                      <img src={thumbUrl(v.url, 320)} alt={`镜头 ${s.no} 视频候选`} />
-                      {v.duration ? <em>{v.duration}s</em> : null}
-                    </a>
-                  ))
+                  s.videos.slice(0, 3).map((v) => {
+                    const picked = s.pickedAssetId === v.id;
+                    return (
+                      <div
+                        key={v.id}
+                        style={{ display: "flex", flexDirection: "column", gap: 4, width: 96 }}
+                      >
+                        <a
+                          className="shot-video"
+                          href={v.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          title={v.title}
+                          style={
+                            picked
+                              ? { outline: "2px solid var(--ok, #22c55e)", outlineOffset: -2 }
+                              : undefined
+                          }
+                        >
+                          <img src={thumbUrl(v.url, 320)} alt={`镜头 ${s.no} 视频候选`} />
+                          {v.duration ? <em>{v.duration}s</em> : null}
+                        </a>
+                        <button
+                          className="btn btn-ghost btn-xs"
+                          disabled={!!busy}
+                          onClick={() => void pick(s, picked ? null : v.id)}
+                          title={picked ? "取消选用这一条" : "这一镜用这条视频"}
+                        >
+                          {picked ? "已选" : "选用"}
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
               <div className="shot-dialogue" title={s.dialogue}>

@@ -293,6 +293,9 @@ class BaseAdapter(ABC):
         text: str,
         voice: str = "",
         speed: float = 1.0,
+        ref_audio: bytes | None = None,
+        ref_audio_name: str = "",
+        ref_text: str = "",
     ) -> SpeechResult:
         """把一段文本合成成语音。
 
@@ -300,6 +303,10 @@ class BaseAdapter(ABC):
         留空表示用该服务的默认音色。各家音色名不通用、也会陆续新增，所以这里
         不做白名单校验，原样透传给上游——校验写死了，用户只能等我们发版。
         不支持的实现应给出可读错误（raise AdapterError）。
+
+        `ref_audio` / `ref_text` 是**音色克隆**的输入（参考音频与它的逐字稿），
+        目前只有本机 ZipVoice 用得上；云端实现收到它们时应明确说不支持，
+        而不是悄悄忽略——那会让用户以为克隆成功了。
         """
 
 

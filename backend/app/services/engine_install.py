@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import json
 import logging
 import os
 import shutil
@@ -32,6 +33,7 @@ import tarfile
 import time
 import uuid
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 
 import httpx
@@ -109,6 +111,64 @@ def archive_dir() -> Path:
 
 def archive_path(engine: le.Engine) -> Path:
     return archive_dir() / engine.filename
+
+
+def vendor_dir() -> Path:
+    """随程序一起来的安装包放在这儿（构建时放进来，用户不用联网下）。
+
+    落点是 `backend/vendor/engines/`：便携包与桌面版都把整个 `backend/` 带上，
+    所以放在这里两种安装方式都能用上。**这个目录不进仓库**（见 .gitignore）：
+    18 MB 的二进制进 git 只会在每次出包时让仓库变胖，而它不是源码。
+    """
+    return Path(__file__).resolve().parents[2] / "vendor" / "engines"
+
+
+def bundled_path(engine: le.Engine) -> Path | None:
+    """这个引擎的安装包是不是随程序一起来的；是就返回路径，否则 None。
+
+    只认**体积与清单一致**的文件：内置包损坏或与清单不同版本时当作没有，
+    宁可走下载，也不要拿一个对不上的包去解压。
+    """
+    if not engine.filename:
+        return None
+    path = vendor_dir() / engine.filename
+    entry = vendor_manifest().get(engine.filename)
+    expected = int(entry.get("bytes") or 0) if isinstance(entry, dict) else engine.size
+    try:
+        if path.is_file() and path.stat().st_size == expected:
+            return path
+    except (OSError, TypeError, ValueError):
+        return None
+    return None
+
+
+@lru_cache(maxsize=4)
+def _read_manifest(path_text: str) -> dict:
+    """读内置包清单（构建时生成）。读不到就当没有——源码版本来就没有这一份。"""
+    try:
+        data = json.loads(Path(path_text).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def vendor_manifest() -> dict:
+    """内置包的体积与 sha256：`{文件名: {"bytes": N, "sha256": "…"}}`。
+
+    **为什么不直接用清单里上游的 sha256**：wheel 里的 `.data/` 是给 pip 安装用的
+    重复 DLL（core 包因此多出 8.4 MB），出包时把这一份去掉，才能挤进 Gitee 的
+    100 MB 单附件上限；去掉之后文件哈希必然变了。所以构建时把**新的**哈希写在这里，
+    装的时候仍然要过校验——「内置」不等于「不校验」。
+    """
+    return _read_manifest(str(vendor_dir() / "MANIFEST.json"))
+
+
+def bundled_hash_ok(engine: le.Engine, path: Path) -> bool:
+    """内置包与清单对得上吗（体积已在校验前看过，这里比 sha256）。"""
+    entry = vendor_manifest().get(engine.filename)
+    if not isinstance(entry, dict):
+        return False
+    return str(entry.get("sha256") or "").lower() == le.sha256_file(path)
 
 
 # ============================================================ 硬件检测
@@ -389,7 +449,19 @@ def hardware(force: bool = False) -> le.Hardware:
 
 def installed(engine: le.Engine) -> bool:
     """装好了没有：看安装目录里有没有 `marker` 命中的文件。"""
-    return bool(le.marker_hit(engine, install_dir(engine.key)))
+    return bool(le.marker_hit(engine, install_dir(engine.install_into or engine.key)))
+
+
+def _known_sizes(engine: le.Engine) -> tuple[int, ...]:
+    """这个包「下完了」可能长多大：上游原包，以及内置包（可能去过重复 DLL）。"""
+    sizes = {engine.size}
+    entry = vendor_manifest().get(engine.filename)
+    if isinstance(entry, dict):
+        try:
+            sizes.add(int(entry.get("bytes") or 0))
+        except (TypeError, ValueError):
+            pass
+    return tuple(s for s in sizes if s > 0)
 
 
 def _archive_state(engine: le.Engine) -> dict:
@@ -405,19 +477,21 @@ def _archive_state(engine: le.Engine) -> dict:
     size = path.stat().st_size
     return {
         "archiveBytes": size,
-        "archiveComplete": size == engine.size,
+        "archiveComplete": size in _known_sizes(engine),
         "archivePath": str(path),
     }
 
 
 def state(engine: le.Engine) -> dict:
     """一个引擎此刻的状态（纯读盘，不下载也不校验哈希）。"""
-    marker = le.marker_hit(engine, install_dir(engine.key))
+    marker = le.marker_hit(engine, install_dir(engine.install_into or engine.key))
     arch = _archive_state(engine)
     job = dict(_job) if (_job or {}).get("key") == engine.key else None
     return {
         "installed": bool(marker),
         "installedMarker": marker,
+        # 随程序内置：界面上据此把「下载」说成「一键安装」（不用等网）
+        "bundled": bundled_path(engine) is not None,
         **arch,
         "downloading": bool(job and job.get("phase") in ("downloading", "verifying", "unpacking")),
         "job": job,
@@ -512,11 +586,14 @@ def _verify_and_progress(job: dict, path: Path, engine: le.Engine) -> None:
     job["phase"] = "verifying"
     job["done"] = engine.size
     got = le.sha256_file(path)
-    if not le.digest_matches(engine, got):
-        raise ValueError(
-            f"{engine.filename} 的校验和不一致：下载到的是 {got[:12]}…，"
-            f"清单里是 {engine.sha256[:12]}…。文件已删掉，请重新下载一次"
-        )
+    if le.digest_matches(engine, got):
+        return
+    if job.get("vendor") and bundled_hash_ok(engine, path):
+        return
+    raise ValueError(
+        f"{engine.filename} 的校验和不一致：下载到的是 {got[:12]}…，"
+        f"清单里是 {engine.sha256[:12]}…。文件已删掉，请重新下载一次"
+    )
 
 
 def _safe_members(names: list[str]) -> None:
@@ -542,17 +619,31 @@ def _flatten_single_dir(target: Path) -> None:
 
 def _unpack(engine: le.Engine, archive: Path, job: dict) -> None:
     job["phase"] = "unpacking"
-    final = install_dir(engine.key)
+    final = install_dir(engine.install_into or engine.key)
     staging = final.parent / f".{engine.key}-{uuid.uuid4().hex[:8]}.part"
     if staging.exists():
         shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
     try:
-        if engine.archive == "zip":
+        if engine.archive == "file":
+            # 上游直接给一个文件（如声码器 .onnx）：拷进安装目录，没有解压这一步
+            shutil.copy2(archive, staging / engine.filename)
+        elif engine.archive in ("zip", "wheel"):
             with zipfile.ZipFile(archive) as z:
                 names = z.namelist()
                 _safe_members(names)
-                z.extractall(staging)
+                if engine.archive == "wheel":
+                    # wheel 里这两类是 pip 的安装台账，不是包的内容：
+                    # `.dist-info/` 是元数据，`.data/` 是「装到 Python 前缀」的那一套
+                    # （core 包在 `.data/data/Scripts/` 里又把几个 DLL 放了一遍，白占 22 MB）。
+                    # 我们是把包直接解开 import，不做 pip 安装，所以都跳过。
+                    for name in names:
+                        top = name.split("/", 1)[0]
+                        if top.endswith(".dist-info") or top.endswith(".data"):
+                            continue
+                        z.extract(name, staging)
+                else:
+                    z.extractall(staging)
         elif engine.archive == "tar.bz2":
             with tarfile.open(archive, "r:bz2") as t:
                 names = t.getnames()
@@ -563,7 +654,9 @@ def _unpack(engine: le.Engine, archive: Path, job: dict) -> None:
                     t.extractall(staging)
         else:
             raise ValueError(f"{engine.key} 是安装程序，我们不解压也不代装")
-        _flatten_single_dir(staging)
+        if engine.archive != "wheel":
+            # wheel 里那个 `sherpa_onnx/` 目录**就是包本身**，拆上来反而找不到子模块
+            _flatten_single_dir(staging)
         hit = le.marker_hit(engine, staging)
         if not hit:
             # 报的时候要指向**还在盘上的**那个东西：解压出来的临时目录马上就收走了，
@@ -572,9 +665,14 @@ def _unpack(engine: le.Engine, archive: Path, job: dict) -> None:
                 f"解压完了但没找到 {engine.marker}（上游可能改了打包结构）。"
                 f"要报这一问题请把 {archive.name} 一起发过来"
             )
-        if final.exists():
+        if engine.install_into:
+            # 几个 wheel 合并进同一个目录：拆开放会破坏包布局（子模块找不到）
+            final.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(staging, final, dirs_exist_ok=True)
+        elif final.exists():
             shutil.rmtree(final, ignore_errors=True)
-        staging.rename(final)
+        if not engine.install_into:
+            staging.rename(final)
     except Exception:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -639,6 +737,18 @@ async def _download(engine: le.Engine, job: dict, *, use_env_proxy: bool) -> Pat
         have = 0
     if have == engine.size:
         job["done"] = have
+        return path
+
+    bundled = bundled_path(engine)
+    if bundled is not None:
+        # 内置包：拷进下载目录后照常走「校验 → 解压」——判据与网络下载完全一致，
+        # 内置的那一份也得过 sha256，不然「装好了」这件事就没有依据
+        shutil.copy2(bundled, path)
+        job["done"] = engine.size
+        job["note"] = "用的是随程序内置的安装包，没有联网"
+        # 内置的那一份可能是「去掉 pip 专用重复 DLL」的版本，哈希记在 MANIFEST.json 里
+        job["vendor"] = True
+        logger.info("%s 使用内置包：%s", engine.key, bundled)
         return path
 
     job["phase"] = "downloading"
@@ -737,9 +847,15 @@ async def _run(engine: le.Engine, job: dict) -> None:
     try:
         path = await _download_with_retries(engine, job)
         got = path.stat().st_size
-        if got != engine.size:
+        expected = engine.size
+        if job.get("vendor"):
+            # 内置包可能去掉了 pip 专用的重复 DLL，体积以此为准（见 vendor_manifest）
+            entry = vendor_manifest().get(engine.filename)
+            if isinstance(entry, dict):
+                expected = int(entry.get("bytes") or engine.size)
+        if got != expected:
             raise ValueError(
-                f"下载没下完：{got} 字节，应当是 {engine.size} 字节。"
+                f"下载没下完：{got} 字节，应当是 {expected} 字节。"
                 "已下载的部分留着，再点一次下载会从断的地方接着下"
             )
         await asyncio.to_thread(_verify_and_progress, job, path, engine)
@@ -750,7 +866,9 @@ async def _run(engine: le.Engine, job: dict) -> None:
             return
         await asyncio.to_thread(_unpack, engine, path, job)
         job["phase"] = "done"
-        job["installedMarker"] = le.marker_hit(engine, install_dir(engine.key))
+        job["installedMarker"] = le.marker_hit(
+            engine, install_dir(engine.install_into or engine.key)
+        )
         logger.info("%s 装好了：%s", engine.key, job["installedMarker"])
     except asyncio.CancelledError:
         job["phase"] = "cancelled"
@@ -862,14 +980,21 @@ async def remove(key: str) -> dict:
             "downloading", "verifying", "unpacking"):
         raise ValueError("它正在下载，先停掉再删")
     freed = 0
+    # 安装目录按 `install_into` 算：几个 wheel 合并装进同一个目录时，删其中一个
+    # 就等于删整组——只删一半会留下「界面上说装好了、import 却失败」的半套包。
+    target = engine.install_into or engine.key
     # 没有包名的档（「不给下载」那一路）不碰 `_downloads`——那个空文件名拼出来的
     # 是**下载目录本身**，删它会顺手把别的引擎下好的包一起端掉
-    targets = [install_dir(key)] + ([archive_path(engine)] if engine.filename else [])
+    targets = [install_dir(target)] + ([archive_path(engine)] if engine.filename else [])
     for path in targets:
         if not path.exists():
             continue
         freed += await asyncio.to_thread(_size_of, path)
         await asyncio.to_thread(_rm, path)
+    if target != engine.key:
+        # 同组的另一个包随之「不在已安装里」了（判据看的是同一个目录），
+        # 但它的压缩包留着：重新点下载会先校验、再解压，不用重新下
+        logger.info("%s 与同组的包共用目录，已一并删除：%s", engine.key, target)
     return {"key": key, "freed": freed, "freedText": le.human_size(freed)}
 
 
@@ -939,16 +1064,30 @@ async def installed_services(db: AsyncSession) -> list[dict]:
 LOCAL_TTS_URL = "local://sherpa-onnx"
 LOCAL_TTS_MODEL = "kokoro"
 LOCAL_TTS_LABEL = "本机跑 · Kokoro 中文（不花调用费）"
+# 音色克隆单独一条服务：它要的是「参考音频」而不是「音色名」，
+# 混在同一条服务里会让配音页的下拉多出一个「选了还要再传文件」的选项，反而难懂。
+LOCAL_CLONE_URL = "local://zipvoice"
+LOCAL_CLONE_MODEL = le_tts.CLONE_MODEL
+LOCAL_CLONE_LABEL = "本机跑 · ZipVoice 音色克隆（不花调用费）"
 
 
 def _missing_engine_keys() -> list[str]:
-    """本机配音要的两个引擎里还没装上的那些（顺序就是用户该下载的顺序）。"""
+    """本机配音这条线还缺哪些引擎（顺序就是用户该下载的顺序）。"""
     gaps: list[str] = []
-    for key in (le_tts.RUNTIME_KEY, le_tts.MODEL_KEY):
+    keys = (le_tts.RUNTIME_KEY, le_tts.MODEL_KEY, *le_tts.PY_DEP_KEYS,
+            le_tts.VOCODER_KEY, le_tts.CLONE_KEY)
+    for key in keys:
         engine = le.by_key(key)
         if engine is not None and not installed(engine):
             gaps.append(key)
     return gaps
+
+
+async def _local_rows(db: AsyncSession) -> dict[str, ProviderService]:
+    rows = (await db.execute(
+        select(ProviderService).where(ProviderService.kind == "local_tts")
+    )).scalars().all()
+    return {str(r.base_url or ""): r for r in rows}
 
 
 async def local_tts_status(db: AsyncSession) -> dict:
@@ -958,15 +1097,18 @@ async def local_tts_status(db: AsyncSession) -> dict:
     **装了没接**点一下接入、**接好了**去配音页选模型。
     """
     ready, why = le_tts.check_ready()
-    row = (await db.execute(
-        select(ProviderService).where(ProviderService.kind == "local_tts")
-        .order_by(ProviderService.id)
-    )).scalars().first()
+    clone_ready, clone_why = le_tts.check_clone_ready()
+    chinese_ready, chinese_why = le_tts.python_deps_ready()
+    rows = await _local_rows(db)
+    row = rows.get(LOCAL_TTS_URL)
+    clone_row = rows.get(LOCAL_CLONE_URL)
     voices = le_tts.voice_list() if ready else []
     return {
         "ready": ready,
         "problem": why,
         "missingEngines": _missing_engine_keys(),
+        # 中文合成组件（Python 接口）：装不装决定「中文会不会被命令行编码打坏」
+        "chinese": {"ready": chinese_ready, "problem": chinese_why},
         "connected": bool(row and row.enabled),
         "disabled": bool(row and not row.enabled),
         "serviceId": row.id if row else None,
@@ -977,28 +1119,53 @@ async def local_tts_status(db: AsyncSession) -> dict:
         # 音色**有没有名字**要单独说：实测 Kokoro 的 int8 包里没有那张表（只按号选），
         # 而界面上的示例（「小焰=zf_xiaoxiao」）在那种包里是不成立的写法。
         "named": any(v.name for v in voices),
+        # 音色克隆：与御用音色是两条路，状态、问题、模型 key 各自独立
+        "clone": {
+            "ready": clone_ready,
+            "problem": clone_why,
+            "connected": bool(clone_row and clone_row.enabled),
+            "disabled": bool(clone_row and not clone_row.enabled),
+            "serviceId": clone_row.id if clone_row else None,
+            "serviceName": clone_row.name if clone_row else "",
+            "modelKey": f"{clone_row.id}:{LOCAL_CLONE_MODEL}" if clone_row else "",
+            "hint": le_tts.clone_hint(),
+        },
     }
 
 
 async def connect_local_tts(db: AsyncSession) -> dict:
-    """把装好的 sherpa-onnx 接成一个音频模型服务（重复点不会加出第二份）。"""
+    """把装好的 sherpa-onnx 接成音频模型服务（重复点不会加出第二份）。"""
     from app.services import provider_store
 
     info = await local_tts_status(db)
-    if not info["ready"]:
-        raise ValueError(info["problem"] or "本机配音引擎还没装好")
+    if not info["ready"] and not info["clone"]["ready"]:
+        raise ValueError(
+            info["problem"] or info["clone"]["problem"] or "本机配音引擎还没装好"
+        )
 
-    models = [ModelSpec(name=LOCAL_TTS_MODEL, modality="audio", label=LOCAL_TTS_LABEL)]
-    await provider_store.upsert_by_base_url(
-        db,
-        name="本机配音（sherpa-onnx）",
-        kind="local_tts",
-        base_url=LOCAL_TTS_URL,
-        # 本机服务没有凭据：适配器也不看这个字段（云服务少填 Key 才是配置错误）
-        api_key="",
-        models=models,
-        sort_order=9,
-    )
+    if info["ready"]:
+        await provider_store.upsert_by_base_url(
+            db,
+            name="本机配音（sherpa-onnx）",
+            kind="local_tts",
+            base_url=LOCAL_TTS_URL,
+            # 本机服务没有凭据：适配器也不看这个字段（云服务少填 Key 才是配置错误）
+            api_key="",
+            models=[ModelSpec(name=LOCAL_TTS_MODEL, modality="audio", label=LOCAL_TTS_LABEL)],
+            sort_order=9,
+        )
+    if info["clone"]["ready"]:
+        await provider_store.upsert_by_base_url(
+            db,
+            name="本机音色克隆（ZipVoice）",
+            kind="local_tts",
+            base_url=LOCAL_CLONE_URL,
+            api_key="",
+            models=[
+                ModelSpec(name=LOCAL_CLONE_MODEL, modality="audio", label=LOCAL_CLONE_LABEL)
+            ],
+            sort_order=10,
+        )
     return await local_tts_status(db)
 
 
@@ -1008,12 +1175,9 @@ async def disconnect_local_tts(db: AsyncSession) -> dict:
     停用而不是删除：删掉之后资产库里那些「配音 · xxx」的来源服务就没了，
     而用户点「停用」时的本意通常只是「先别用它」。
     """
-    row = (await db.execute(
-        select(ProviderService).where(ProviderService.kind == "local_tts")
-    )).scalars().first()
-    if row is not None:
+    for row in (await _local_rows(db)).values():
         row.enabled = False
-        await db.commit()
+    await db.commit()
     return await local_tts_status(db)
 
 

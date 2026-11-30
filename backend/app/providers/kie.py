@@ -853,6 +853,7 @@ class KieAdapter(BaseAdapter):
         return VideoStatus(status="processing", progress=min(99, max(0, progress)))
 
     async def synthesize_speech(
-        self, *, model: str, text: str, voice: str = "", speed: float = 1.0
+        self, *, model: str, text: str, voice: str = "", speed: float = 1.0,
+        ref_audio: bytes | None = None, ref_audio_name: str = "", ref_text: str = "",
     ) -> SpeechResult:
         raise unsupported("KIE 的语音合成（未接入）")
