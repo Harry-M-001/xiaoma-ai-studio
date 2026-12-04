@@ -379,6 +379,8 @@ class ProjectShot(Base):
     shot_id: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     heading: Mapped[str] = mapped_column(Text, nullable=False, default="")
     dialogue: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # 台词是「人改的」：重解析分镜表时不再覆盖它，直到用户点「复原」
+    dialogue_edited: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # pending | approved | rejected
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

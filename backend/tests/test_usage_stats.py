@@ -146,6 +146,35 @@ def test_usage_reports_upstream_tokens_and_does_not_fake_cost():
     _run(scenario)
 
 
+def test_usage_includes_document_tokens():
+    """文档节点（自动链）也记上游回报的 token：以前只有 Agent 那一路有。"""
+
+    async def scenario(maker):  # noqa: ANN001
+        await _seed(maker)
+        now = utcnow()
+        async with maker() as db:
+            db.add(
+                Task(
+                    kind="text",
+                    status="completed",
+                    service_id=1,
+                    model="1:txt-1",
+                    prompt="",
+                    params_json='{"tokens": 400}',
+                    canvas_project_id=1,
+                    created_at=now,
+                    completed_at=now,
+                )
+            )
+            await db.commit()
+        async with maker() as db:
+            out = await usage_service.summarize(db, days=7)
+        assert out["docTokens"] == 400, "文档节点的 token 没有计入"
+        assert out["tokens"] == out["agentTokens"] + 400
+
+    _run(scenario)
+
+
 def test_usage_can_be_scoped_to_one_project_or_a_longer_window():
     async def scenario(maker):  # noqa: ANN001
         await _seed(maker)

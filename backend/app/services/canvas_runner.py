@@ -1,4 +1,4 @@
-"""画布执行编排：DAG 解析 → 复用统一 Task 体系执行。
+﻿"""画布执行编排：DAG 解析 → 复用统一 Task 体系执行。
 
 设计原则（与星云创一致）：节点执行不另起炉灶，直接映射到 Task
 （复用并发闸门 / 重试 / 取消 / 任务中心），节点 → Task 用
@@ -324,6 +324,9 @@ async def _latest_task_assets(
 
     一个版本里可能有多个任务（资产链 / 分镜图 / 逐镜视频一次运行派 N 个任务），
     它们带着同一个批次标记，按标记收齐——否则节点上只会显示最后一个任务的图。
+
+    逐镜节点（任务参数里有镜号）走**按镜合并**，不按整批取最新：按镜补跑只会派一镜的
+    任务，整批取最新的话节点上就只剩这一镜，成片会拿到 1 段直接报错。
     """
     row = await db.execute(
         select(Task)
@@ -339,8 +342,32 @@ async def _latest_task_assets(
     if not tasks:
         return []
 
-    group = pick_version(group_versions(tasks), version_key)
-    tasks = group["tasks"] if group else tasks[:1]
+    pin = str(version_key or "").strip()
+    shot_tasks = any(_shot_no_of(t) for t in tasks)
+    if shot_tasks:
+        # 定稿落在哪一次生成上：补跑出新候选之后，用户完全可能选回旧的那条
+        pick_task: dict[str, int] = {}
+        if picks:
+            wanted = [
+                int(aid)
+                for key, aid in picks.items()
+                if str(key).startswith("shot:") and str(aid).isdigit()
+            ]
+            if wanted:
+                arows = await db.execute(
+                    select(Asset.id, Asset.task_id).where(Asset.id.in_(wanted))
+                )
+                task_of_asset = {aid: tid for aid, tid in arows.all() if tid}
+                for key, aid in picks.items():
+                    if not str(key).startswith("shot:"):
+                        continue
+                    tid = task_of_asset.get(int(aid))
+                    if tid:
+                        pick_task[str(key).split(":", 1)[1]] = tid
+        tasks = merge_shot_tasks(tasks, pin, pick_task)
+    else:
+        group = pick_version(group_versions(tasks), version_key)
+        tasks = group["tasks"] if group else tasks[:1]
 
     arow = await db.execute(
         select(Asset)
@@ -348,12 +375,69 @@ async def _latest_task_assets(
         .order_by(Asset.id.asc())
     )
     assets = list(arow.scalars().all())
+    if shot_tasks:
+        # 产物顺序跟着镜号走：成片就是按这个顺序拼的，不能按生成先后
+        # （补跑第 7 镜的资产 id 最大，按 id 排会把它放到片尾）
+        order = {t.id: i for i, t in enumerate(tasks)}
+        assets.sort(key=lambda a: (order.get(a.task_id or 0, 1 << 30), a.id))
     if not picks:
         return assets
 
     # 资产属于哪一组候选：看它所属任务的参数（镜号 / 资产名）
     keys = {t.id: candidate_key(read_task_params(t)) for t in tasks}
     return apply_picks(assets, {a.id: keys.get(a.task_id or 0, "") for a in assets}, picks)
+
+
+def _shot_no_of(task: Task) -> str:
+    """任务对应的镜号；不是逐镜任务就是空串。"""
+    return str(read_task_params(task).get("shot_no") or "").strip()
+
+
+def merge_shot_tasks(
+    tasks: list[Task], pin: str = "", pick_task: dict[str, int] | None = None
+) -> list[Task]:
+    """逐镜节点：**每一镜取它自己最新的一版**，按镜号顺序拼起来。
+
+    为什么不能沿用「整批取最新」：按镜补跑只派这一镜的任务，会新开一个批次；
+    整批取最新之后，视频节点对外就只剩补跑的那一镜——成片拿到 1 段直接报
+    「至少要两段视频」，而工作台读的是全部任务，于是出现「工作台看着正常、
+    成片缺片」这种最难查的不一致。
+
+    回滚（`pin`）在这里的口径：**这一版里有哪一镜，就用那一镜的这一版；
+    其余镜头仍用各自最新的那一版**。钉住一版整链重跑（12 镜都在）时，效果与
+    「整批用这一版」完全一致；钉住一次单镜补跑时，也不至于让其它 11 镜消失。
+
+    `pick_task`（镜号 → 任务 id）是「这一镜定稿的那条视频属于哪一次生成」：
+    用户补跑出新候选、比较之后**还是觉得旧的好**，定稿指的就是旧那一批。
+    不认它的话，定稿会「指不到」而退回最新那条——正好和用户的选择相反。
+
+    画布 `/status` 必须用同一个函数：它给的是节点上显示的那几张图，
+    与下游真正拿到的产物不能是两套口径。
+    """
+    by_shot: dict[str, list[Task]] = {}
+    for t in tasks:  # 调用方按 id 倒序给进来，所以每组第一项就是最新那条
+        shot = _shot_no_of(t)
+        if not shot:
+            continue
+        by_shot.setdefault(shot, []).append(t)
+
+    picks = pick_task or {}
+    merged: list[Task] = []
+    for shot in sorted(by_shot, key=shot_sort_key):
+        candidates = by_shot[shot]
+        pinned = [t for t in candidates if pin and version_key_of(t) == pin]
+        if pinned:
+            # 钉住的那一版里有这一镜 → 以它为准，定稿只在它内部生效
+            merged.extend(pinned)
+            continue
+        wanted = picks.get(shot)
+        chosen = next((t for t in candidates if wanted and t.id == wanted), None)
+        if chosen is None:
+            chosen = candidates[0]
+        batch = version_key_of(chosen)
+        # 同一镜同一批可能不止一个任务（一镜多张 / 失败后重新生成的那条），要一起收
+        merged.extend(t for t in candidates if version_key_of(t) == batch)
+    return merged
 
 
 # 版本列表里每版带几张产物缩略图：用户是靠「看一眼」认出版本的，标题里的时间帮不上忙
@@ -403,6 +487,7 @@ async def node_versions(
             for a in by_task.get(t.id, []):
                 views.append(asset_view(a, tparams))
         created = [t.created_at for t in g["tasks"] if t.created_at is not None]
+        shot_nos = sorted({_shot_no_of(t) for t in g["tasks"] if _shot_no_of(t)}, key=shot_sort_key)
         items.append(
             {
                 "key": g["key"],
@@ -410,6 +495,9 @@ async def node_versions(
                 "total": g["total"],
                 "latest": g["latest"],
                 "taskCount": g["taskCount"],
+                # 这一版覆盖了哪些镜：逐镜节点按镜合并，单镜补跑的那一版只有 1 个镜号，
+                # 前端据此说明「这不是整批的一版」，用户才不会以为自己把其它镜头删了
+                "shotNos": shot_nos,
                 "doneCount": sum(1 for t in g["tasks"] if t.status == "completed"),
                 "failedCount": sum(1 for t in g["tasks"] if t.status == "failed"),
                 "runningCount": sum(
@@ -726,9 +814,33 @@ async def _sync_shots(
         else:
             if heading:
                 row.heading = heading
-            if dialogue:
+            # 人改过的台词不再被分镜表覆盖（否则补跑一镜就把那句话冲掉了，还没有任何提示）
+            if dialogue and not row.dialogue_edited:
                 row.dialogue = dialogue
     await db.commit()
+
+
+async def _parse_canvas_shots(db: AsyncSession, project_id: int, doc: dict) -> list:
+    """从画布上的逐镜节点反查上游分镜表，解析出镜头列表。
+
+    两条路都要看：出过片的项目视频节点在上游，只出过图的项目没有视频节点。
+    解析失败一律返回空（补号 / 复原都不该让弹窗打不开）。
+    """
+    video, image = _shot_nodes(doc)
+    for node in (video, image):
+        if node is None:
+            continue
+        try:
+            upstream = await _resolve_upstream(db, project_id, doc, str(node["id"]))
+            _prompt, _images, _videos, upstream_text = await _node_inputs(
+                db, doc, node, upstream
+            )
+            parsed = storyboard_sheet.parse_storyboard(upstream_text)
+        except Exception:  # noqa: BLE001 - 解析失败不该让工作台打不开
+            continue
+        if parsed:
+            return parsed
+    return []
 
 
 async def _create_image_group_tasks(
@@ -1759,7 +1871,8 @@ def _shot_nodes(doc: dict) -> tuple[dict | None, dict | None]:
     return video, image
 
 
-def _shot_sort_key(no: str) -> tuple[int, str]:
+def shot_sort_key(no: str) -> tuple[int, str]:
+    """按镜号排序：数字按大小（9 在 10 前面），非数字的镜号排在后面。"""
     digits = "".join(ch for ch in str(no) if ch.isdigit())
     return (int(digits) if digits else 10**6, str(no))
 
@@ -1824,25 +1937,14 @@ async def list_shots(db: AsyncSession, project_id: int) -> dict:
         await db.execute(select(ProjectShot).where(ProjectShot.project_id == project_id))
     ).scalars().all()
     if not rows:
-        for node in (video, image):
-            if node is None:
-                continue
-            try:
-                upstream = await _resolve_upstream(db, project_id, doc, str(node["id"]))
-                _prompt, _images, _videos, upstream_text = await _node_inputs(
-                    db, doc, node, upstream
+        parsed = await _parse_canvas_shots(db, project_id, doc)
+        if parsed:
+            await _sync_shots(db, project_id, parsed)
+            rows = (
+                await db.execute(
+                    select(ProjectShot).where(ProjectShot.project_id == project_id)
                 )
-                parsed = storyboard_sheet.parse_storyboard(upstream_text)
-            except Exception:  # noqa: BLE001 - 补号失败不该让工作台打不开
-                continue
-            if parsed:
-                await _sync_shots(db, project_id, parsed)
-                rows = (
-                    await db.execute(
-                        select(ProjectShot).where(ProjectShot.project_id == project_id)
-                    )
-                ).scalars().all()
-                break
+            ).scalars().all()
 
     tasks = (
         await db.execute(
@@ -1877,9 +1979,23 @@ async def list_shots(db: AsyncSession, project_id: int) -> dict:
     # 每镜「已选哪一条视频」与画布上的定稿是**同一份数据**（视频节点的 `data.picks`）：
     # 工作台里选一次，下游与成片读到的就是同一条，不做第二套选择。
     picks = picks_of(video) if video is not None else {}
-    for r in sorted(rows, key=lambda x: _shot_sort_key(x.shot_no)):
+    # 接到这个逐镜节点上的「成片」节点：工作台里的「用所选重出成片」就是单跑它一下，
+    # 不必让用户回画布找那个节点（成片是本地 ffmpeg 合成，不调模型、不花钱）。
+    film_id = ""
+    if video is not None:
+        nodes_by_id = {str(n.get("id")): n for n in (doc.get("nodes") or [])}
+        for e in doc.get("edges") or []:
+            if str(e.get("source")) != str(video.get("id")):
+                continue
+            target = nodes_by_id.get(str(e.get("target")))
+            if target is not None and normalize_type(str(target.get("type") or "")) == "film":
+                film_id = str(target.get("id"))
+                break
+    for r in sorted(rows, key=lambda x: shot_sort_key(x.shot_no)):
         picked = picks.get(f"shot:{r.shot_no}")
-        shot_videos = videos_by_no.get(r.shot_no, [])[:4]
+        # 视频候选全给：工作台按「先看 3 条、要看再展开」展示，不在后端截断——
+        # 截断会让第 4 条之后的候选永远点不到（补跑几次就很容易超过 3 条）
+        shot_videos = videos_by_no.get(r.shot_no, [])
         # 选中的那条排到最前：工作台只展示前几条，选在第四条上的话用户会看不到自己选了什么
         idx = next((i for i, v in enumerate(shot_videos) if v.get("id") == picked), None)
         if picked is not None and idx is None:
@@ -1892,6 +2008,7 @@ async def list_shots(db: AsyncSession, project_id: int) -> dict:
                 "no": r.shot_no,
                 "heading": r.heading,
                 "dialogue": r.dialogue,
+                "dialogueEdited": bool(r.dialogue_edited),
                 "status": r.status,
                 "pickedAssetId": picked,
                 "images": images_by_no.get(r.shot_no, [])[:4],
@@ -1902,6 +2019,7 @@ async def list_shots(db: AsyncSession, project_id: int) -> dict:
         "shots": shots,
         "videoNodeId": str(video["id"]) if video else "",
         "imageNodeId": str(image["id"]) if image else "",
+        "filmNodeId": film_id,
     }
 
 
@@ -1985,6 +2103,58 @@ async def set_shot_pick(
         "shotNo": row.shot_no,
         "pickedAssetId": picks.get(key),
         "revision": project.canvas_revision,
+    }
+
+
+_MAX_SHOT_DIALOGUE = 2000
+
+
+async def set_shot_dialogue(
+    db: AsyncSession, project_id: int, shot_id: str, dialogue: str | None
+) -> dict:
+    """改这一镜的台词；`dialogue=None` = 复原成分镜表里的那一句。
+
+    改过的台词打上 `dialogue_edited`：分镜表重解析（补跑一镜 / 整图重跑 / 重开工作台）
+    不再覆盖它。不打这个标记的话，用户在工坊里改了一句，下次补跑就被冲掉，
+    而且不会有任何提示——最后成片里的字幕与配音都对不上他改的那句。
+
+    字幕（`runner._film_dialogue`）与逐镜对白配音读的都是 `ProjectShot.dialogue`，
+    所以改这里就够了，不需要再同步第二份。
+    """
+    row = (
+        await db.execute(
+            select(ProjectShot).where(
+                ProjectShot.project_id == project_id, ProjectShot.shot_id == shot_id
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise ValueError("镜头不存在")
+
+    if dialogue is None:
+        project = await db.get(Project, project_id)
+        doc = json.loads(project.canvas_json) if project and project.canvas_json else {}
+        parsed = await _parse_canvas_shots(db, project_id, doc)
+        match = next(
+            (s for s in parsed if str(getattr(s, "no", "") or "") == row.shot_no), None
+        )
+        if match is None:
+            raise ValueError("上游分镜表里找不到这一镜的台词，没法复原")
+        row.dialogue = str(getattr(match, "dialogue", "") or "")
+        row.dialogue_edited = False
+    else:
+        text = dialogue.strip()
+        if len(text) > _MAX_SHOT_DIALOGUE:
+            raise ValueError(f"台词太长了（上限 {_MAX_SHOT_DIALOGUE} 字）")
+        row.dialogue = text
+        row.dialogue_edited = True
+
+    await db.commit()
+    return {
+        "shotId": row.shot_id,
+        "shotNo": row.shot_no,
+        "dialogue": row.dialogue,
+        "dialogueEdited": bool(row.dialogue_edited),
     }
 
 

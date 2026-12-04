@@ -208,6 +208,165 @@ def test_another_nodes_versions_do_not_leak_in():
     _run(body)
 
 
+# ---------- 2b. 逐镜节点：按镜合并，而不是整批取最新 ----------
+
+SHOT_NODE = "sv"
+
+
+async def _make_shot_version(
+    db, batch: str, shot: str, name: str, *, node: str = SHOT_NODE
+) -> int:  # noqa: ANN001
+    """造一条「某一镜某一版」的视频产物，返回资产 id。"""
+    task = Task(
+        kind="video",
+        status="completed",
+        service_id=1,
+        model="m",
+        prompt="",
+        params_json=json.dumps({"asset_batch": batch, "shot_no": shot}),
+        canvas_project_id=1,
+        canvas_node_id=node,
+    )
+    db.add(task)
+    await db.commit()
+    await db.refresh(task)
+    asset = Asset(
+        kind="video",
+        filename=f"{batch}-{name}.mp4",
+        original_name=f"{name}.mp4",
+        content_type="video/mp4",
+        size=1,
+        task_id=task.id,
+        name=name,
+    )
+    db.add(asset)
+    await db.commit()
+    await db.refresh(asset)
+    return asset.id
+
+
+def test_a_one_shot_rerun_does_not_drop_the_other_shots():
+    """按镜补跑只新开一镜的那一批，节点对外仍要是「每镜最新」的合并结果。
+
+    不修的话：补完第 2 镜，节点上只剩第 2 镜，成片拿到 1 段直接报「至少要两段」——
+    而工作台读的是全部任务，于是「工作台看着正常、成片缺片」。
+    """
+
+    async def body(db) -> None:  # noqa: ANN001
+        s1 = await _make_shot_version(db, "a", "1", "s1a")
+        await _make_shot_version(db, "a", "2", "s2a")
+        s3 = await _make_shot_version(db, "a", "3", "s3a")
+        s2_new = await _make_shot_version(db, "b", "2", "s2b")
+
+        assets = await canvas_runner._latest_task_assets(db, 1, SHOT_NODE)
+        assert [a.id for a in assets] == [s1, s2_new, s3], (
+            "补跑第 2 镜之后，节点只剩这一镜（或顺序乱了）"
+        )
+
+    _run(body)
+
+
+def test_the_film_gets_every_shot_in_shot_order_after_a_one_shot_rerun():
+    """成片的拼接顺序 = 镜号顺序，不是资产 id 顺序。
+
+    补跑出来的那条资产 id 最大，按 id 排会被放到片尾——第 7 镜跑到最后一镜的位置。
+    """
+
+    async def body(db) -> None:  # noqa: ANN001
+        s1 = await _make_shot_version(db, "a", "1", "s1a")
+        await _make_shot_version(db, "a", "2", "s2a")
+        s3 = await _make_shot_version(db, "a", "3", "s3a")
+        s2_new = await _make_shot_version(db, "b", "2", "s2b")
+
+        doc = {
+            "nodes": [
+                {"id": SHOT_NODE, "type": "video", "position": {"x": 0}, "data": {"shotVideo": "on"}},
+                {"id": "film", "type": "film", "position": {"x": 300}, "data": {}},
+            ],
+            "edges": [{"id": "e", "source": SHOT_NODE, "target": "film"}],
+        }
+        upstream = await canvas_runner._resolve_upstream(db, 1, doc, "film")
+        film_node = next(n for n in doc["nodes"] if n["id"] == "film")
+        tasks = await canvas_runner._create_film_task(db, 1, film_node, upstream, dry_run=True)
+        ids = json.loads(tasks[0].params_json)["asset_ids"]
+        assert ids == [s1, s2_new, s3], "成片没有按镜号 1→2→3 拼"
+
+    _run(body)
+
+
+def test_a_rollback_on_a_per_shot_node_only_overrides_the_shots_it_contains():
+    """钉住一次单镜补跑那一版时，只覆盖它有的那一镜，其它镜头不会被清空。"""
+
+    async def body(db) -> None:  # noqa: ANN001
+        s1 = await _make_shot_version(db, "a", "1", "s1a")
+        s2_old = await _make_shot_version(db, "a", "2", "s2a")
+        s3 = await _make_shot_version(db, "a", "3", "s3a")
+        s2_new = await _make_shot_version(db, "b", "2", "s2b")
+
+        pinned_b = await canvas_runner._latest_task_assets(db, 1, SHOT_NODE, "b")
+        assert [a.id for a in pinned_b] == [s1, s2_new, s3]
+
+        pinned_a = await canvas_runner._latest_task_assets(db, 1, SHOT_NODE, "a")
+        assert [a.id for a in pinned_a] == [s1, s2_old, s3], "钉住旧的一版没有在第 2 镜生效"
+
+    _run(body)
+
+
+def test_picks_still_apply_after_a_one_shot_rerun():
+    """补跑别的镜不能把这一镜的定稿弄丢（定稿按镜分组，与版本合并同一口径）。"""
+
+    async def body(db) -> None:  # noqa: ANN001
+        await _make_shot_version(db, "a", "1", "s1a")
+        s1_pick = await _make_shot_version(db, "a", "1", "s1b")
+        await _make_shot_version(db, "a", "2", "s2a")
+        s3 = await _make_shot_version(db, "a", "3", "s3a")
+        s2_new = await _make_shot_version(db, "b", "2", "s2b")
+
+        assets = await canvas_runner._latest_task_assets(
+            db, 1, SHOT_NODE, "", {"shot:1": s1_pick}
+        )
+        assert [a.id for a in assets] == [s1_pick, s2_new, s3], (
+            "补跑第 2 镜之后第 1 镜的定稿失效了"
+        )
+
+    _run(body)
+
+
+def test_picking_an_older_candidate_survives_a_rerun():
+    """补跑出新候选之后，用户比较完仍可能选回旧的那条——定稿必须认这一选择。
+
+    只按「每镜最新一版」合并的话，旧候选根本不在交付集合里，定稿会「指不到」而
+    退回最新那条，正好与用户的选择相反（12 镜端到端演练里就是这样暴露的）。
+    """
+
+    async def body(db) -> None:  # noqa: ANN001
+        old = await _make_shot_version(db, "a", "1", "s1a")
+        new = await _make_shot_version(db, "b", "1", "s1b")
+
+        latest = await canvas_runner._latest_task_assets(db, 1, SHOT_NODE)
+        assert [a.id for a in latest] == [new], "没有定稿时应当给最新那条"
+
+        picked = await canvas_runner._latest_task_assets(
+            db, 1, SHOT_NODE, "", {"shot:1": old}
+        )
+        assert [a.id for a in picked] == [old], "定稿选了旧候选，交付却给了新的"
+
+    _run(body)
+
+
+def test_the_version_list_says_which_shots_a_version_covers():
+    """版本列表要能说清「这一版是整批还是单镜补跑」，否则用户以为别的镜头被删了。"""
+
+    async def body(db) -> None:  # noqa: ANN001
+        await _make_shot_version(db, "a", "1", "s1a")
+        await _make_shot_version(db, "a", "2", "s2a")
+        await _make_shot_version(db, "b", "2", "s2b")
+        data = await canvas_runner.node_versions(db, 1, SHOT_NODE)
+        assert [v["shotNos"] for v in data["items"]] == [["2"], ["1", "2"]]
+
+    _run(body)
+
+
 # ---------- 3. 版本列表 ----------
 
 
@@ -325,6 +484,20 @@ def test_the_status_endpoint_uses_the_same_grouping():
     assert "canvas_runner.pick_version(" in block, "状态接口没有认回滚"
     for field in ("versionIndex", "versionTotal", "versionKey", "versionLatest"):
         assert f'"{field}"' in block, f"状态里缺 {field}"
+
+
+def test_the_status_endpoint_lists_every_shot_candidate():
+    """画布上必须能看到每一镜的全部候选（按镜号排），否则补跑之后没法比较和改选。
+
+    状态接口曾按「整批最新」算产物，于是按镜补跑之后节点上只剩补跑那一镜；
+    现在逐镜节点改为列出全部候选，且不按定稿收缩——定稿只在交付时生效。
+    """
+    text = (BACKEND / "app" / "routers" / "canvas.py").read_text(encoding="utf-8")
+    start = text.index("async def canvas_status(")
+    block = text[start : text.index("async def node_versions(", start)]
+    assert "shot_scoped" in block, "状态接口没有单独处理逐镜节点"
+    assert "canvas_runner.shot_sort_key(" in block, "候选没有按镜号排序"
+    assert "picks_of" not in block, "状态接口按定稿过滤了：用户看不到别的候选"
 
 
 def test_status_reads_only_assets_of_this_canvas():

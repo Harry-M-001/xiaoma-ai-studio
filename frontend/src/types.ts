@@ -1441,6 +1441,8 @@ export interface CanvasNodeVersion {
   failedCount: number;
   runningCount: number;
   createdAt: string;
+  /** 这一版覆盖了哪些镜号（逐镜节点按镜合并；单镜补跑的那一版只有一个） */
+  shotNos?: string[];
   /** 这一版一共有几件产物（`assets` 只带前几张当缩略图） */
   assetCount: number;
   assets: {
@@ -1746,6 +1748,10 @@ export interface UsageSummary {
   runs: { count: number; plannedCalls: number; actualCalls: number };
   /** 上游回报的 Agent 用量（供应商没回就是 0，不猜） */
   agentTokens: number;
+  /** 文档节点（自动链）上游回报的 token */
+  docTokens?: number;
+  /** 两者之和 */
+  tokens?: number;
   cost: { ready: boolean; currency: string; estimate: number | null; note: string };
 }
 
@@ -1792,6 +1798,8 @@ export interface ShotRow {
   no: string;
   heading: string;
   dialogue: string;
+  /** 台词是手改的：分镜表重解析不会覆盖它（点「复原」清掉） */
+  dialogueEdited?: boolean;
   /** pending | approved | rejected */
   status: string;
   /** 这一镜已选用的视频（与画布「定稿」同一份数据；空 = 没选过） */
@@ -1805,6 +1813,8 @@ export interface ShotTable {
   /** 画布上逐镜出片的节点（按镜补跑默认用它） */
   videoNodeId: string;
   imageNodeId: string;
+  /** 接在逐镜节点下游的成片节点（空 = 这条链还没接成片） */
+  filmNodeId?: string;
 }
 
 // ---- 备份与恢复 ----

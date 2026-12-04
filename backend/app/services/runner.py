@@ -837,17 +837,25 @@ class TaskRunner:
         messages: list[dict],
         temperature: float,
         max_tokens: int | None,
-    ) -> str:
-        """把流式增量收集成完整文本。"""
-        parts: list[str] = []
-        async for piece in adapter.chat_stream(
+    ) -> tuple[str, int]:
+        """跑一次文本调用，返回（完整文本，上游回报的 token 数）。
+
+        走非流式（`chat_once`）而不是逐段拼接：usage 只在完整响应里稳定带回，
+        流式各家要不要给、字段叫什么都不一样。文档节点本来就是跑完才落盘的用户看不到
+        「打字机」效果，所以换成非流式不损失体验，却能把用量如实记下来。
+        """
+        result = await adapter.chat_once(
             model, messages, temperature=temperature, max_tokens=max_tokens
-        ):
-            parts.append(piece)
-        text = "".join(parts).strip()
+        )
+        text = str(result.get("content") or "").strip()
         if not text:
             raise AdapterError("模型返回了空内容，请重试或更换模型")
-        return text
+        usage = result.get("usage") or {}
+        try:
+            tokens = int(usage.get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            tokens = 0
+        return text, tokens
 
     async def _set_progress(self, task_id: int, value: int) -> None:
         async with SessionLocal() as db:
@@ -911,43 +919,45 @@ class TaskRunner:
                 # 先判断要不要分块：单次调用输出有上限，超长内容只能逐块续写
                 chunked = doc_service.needs_chunking(spec, total)
                 plan = ""
+                tokens = 0
                 if chunked:
-                    plan = await self._collect(
+                    plan, used = await self._collect(
                         adapter,
                         model_name,
                         doc_service.plan_messages(spec, content, extra, total),
                         spec.temperature,
                         spec.max_tokens,
                     )
+                    tokens += used
                     await self._set_progress(task_id, doc_service.progress_for(1, total + 1, 10, 85))
 
                 chunks: list[str] = []
                 if chunked:
                     for i in range(1, total + 1):
-                        chunks.append(
-                            await self._collect(
-                                adapter,
-                                model_name,
-                                doc_service.chunk_messages(
-                                    spec, content, extra, total, i, plan
-                                ),
-                                spec.temperature,
-                                spec.max_tokens,
-                            )
+                        chunk, used = await self._collect(
+                            adapter,
+                            model_name,
+                            doc_service.chunk_messages(
+                                spec, content, extra, total, i, plan
+                            ),
+                            spec.temperature,
+                            spec.max_tokens,
                         )
+                        chunks.append(chunk)
+                        tokens += used
                         await self._set_progress(
                             task_id, doc_service.progress_for(i + 1, total + 1, 10, 85)
                         )
                 else:
-                    chunks.append(
-                        await self._collect(
-                            adapter,
-                            model_name,
-                            doc_service.single_messages(spec, content, extra, total),
-                            spec.temperature,
-                            spec.max_tokens,
-                        )
+                    chunk, used = await self._collect(
+                        adapter,
+                        model_name,
+                        doc_service.single_messages(spec, content, extra, total),
+                        spec.temperature,
+                        spec.max_tokens,
                     )
+                    chunks.append(chunk)
+                    tokens += used
                 await adapter.close()
 
                 text = doc_service.compose_document(plan, chunks, with_plan=chunked)
@@ -973,6 +983,12 @@ class TaskRunner:
                     task.progress = 100
                     task.completed_at = utcnow()
                     task.error = None
+                    # 上游回报的 token 记进任务参数：用量卡片按它统计「模型用量」，
+                    # 供应商没回就保持不写（不猜）
+                    if tokens:
+                        gen_params = json.loads(task.params_json or "{}")
+                        gen_params["tokens"] = tokens
+                        task.params_json = json.dumps(gen_params, ensure_ascii=False)
                     await db.commit()
             except asyncio.CancelledError:
                 raise

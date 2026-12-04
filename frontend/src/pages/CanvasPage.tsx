@@ -2020,6 +2020,9 @@ function NodeFloatingPanel({ id, data }: { id: string; data: CanvasNodeData }) {
   const shotVideo = String(data.shotVideo ?? "off");
   const shotMode = shotVideo !== "off";
   const isShotVideoNode = isVideo && shotMode;
+  // 逐镜节点（视频逐镜 / 分镜图 / 图片组）：产物按镜合并，版本口径与普通节点不同
+  const shotScopedNode =
+    isShotVideoNode || nodeType === "storyboardImage" || nodeType === "imageGroup";
   // 文档节点要选文本模型；视频节点选视频模型；其余按图片
   const wantedModality = isDoc ? "text" : isVideo ? "video" : "image";
   const nodeModels = ctx.models.filter((m) => m.modality === wantedModality);
@@ -2545,6 +2548,8 @@ function NodeFloatingPanel({ id, data }: { id: string; data: CanvasNodeData }) {
               {versionItems.map((v) => {
                 const bits = [`第 ${v.index} 版`];
                 if (v.latest) bits.push("最新");
+                // 逐镜节点按镜合并：只有一镜的那一版是「按镜补跑」，不是整批重跑
+                if (v.shotNos?.length === 1) bits.push(`单镜 ${v.shotNos[0]}`);
                 bits.push(`${v.assetCount} 件产物`);
                 if (v.failedCount) bits.push(`${v.failedCount} 条失败`);
                 if (v.createdAt) bits.push(formatTime(v.createdAt));
@@ -2572,7 +2577,9 @@ function NodeFloatingPanel({ id, data }: { id: string; data: CanvasNodeData }) {
             </div>
           ) : (
             <div className="field-hint">
-              下游读的是选中的这一版；每生成一次就多一版，旧的都留着。
+              {shotScopedNode
+                ? "逐镜节点按镜合并：这一版里有哪几镜就用这一版，其余镜头各自用最新的那一版——按镜补跑不会把别的镜头弄丢。"
+                : "下游读的是选中的这一版；每生成一次就多一版，旧的都留着。"}
               回滚在「单跑节点」时生效——整图运行会把每个节点重跑一遍，那时一律按最新算。
             </div>
           )}

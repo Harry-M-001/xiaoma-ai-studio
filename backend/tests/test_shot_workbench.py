@@ -437,3 +437,130 @@ def test_picking_without_a_shot_video_node_is_rejected():
         assert "选不了片" in str(e.value)
 
     _run(scenario)
+
+
+def test_editing_dialogue_survives_a_rerun_of_the_shot():
+    """手改的台词不能被「补跑一镜」重解析分镜表时冲掉——冲掉了字幕与配音就不对了。"""
+
+    async def scenario(maker, started):  # noqa: ANN001, ARG001
+        pid = await _seed(maker)
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        async with maker() as db:
+            shot_id = (
+                await db.execute(
+                    select(ProjectShot.shot_id).where(
+                        ProjectShot.project_id == pid, ProjectShot.shot_no == "1"
+                    )
+                )
+            ).scalar_one()
+            out = await canvas_runner.set_shot_dialogue(db, pid, shot_id, "小焰：这句是我改的")
+        assert out["dialogue"] == "小焰：这句是我改的" and out["dialogueEdited"] is True
+
+        # 再补跑一次这一镜：会重新解析分镜表并把台词写回镜头记录
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        async with maker() as db:
+            row = (
+                await db.execute(
+                    select(ProjectShot).where(ProjectShot.project_id == pid, ProjectShot.shot_no == "1")
+                )
+            ).scalar_one()
+            data = await canvas_runner.list_shots(db, pid)
+        assert row.dialogue == "小焰：这句是我改的", "补跑把用户改过的台词冲掉了"
+        assert next(s for s in data["shots"] if s["no"] == "1")["dialogueEdited"] is True
+
+    _run(scenario)
+
+
+def test_reset_restores_the_dialogue_from_the_storyboard():
+    async def scenario(maker, started):  # noqa: ANN001, ARG001
+        pid = await _seed(maker)
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        async with maker() as db:
+            shot_id = (
+                await db.execute(
+                    select(ProjectShot.shot_id).where(
+                        ProjectShot.project_id == pid, ProjectShot.shot_no == "1"
+                    )
+                )
+            ).scalar_one()
+            await canvas_runner.set_shot_dialogue(db, pid, shot_id, "临时改一句")
+            out = await canvas_runner.set_shot_dialogue(db, pid, shot_id, None)
+        assert out["dialogueEdited"] is False
+        assert out["dialogue"] == "小焰：你好", "复原没有回到分镜表里那句"
+
+        # 复原之后再补跑，跟随分镜表（手改标记已清掉）
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        async with maker() as db:
+            row = (
+                await db.execute(
+                    select(ProjectShot).where(ProjectShot.project_id == pid, ProjectShot.shot_no == "1")
+                )
+            ).scalar_one()
+        assert row.dialogue == "小焰：你好"
+
+    _run(scenario)
+
+
+def test_editing_an_unknown_shot_is_rejected():
+    async def scenario(maker, started):  # noqa: ANN001, ARG001
+        pid = await _seed(maker)
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        async with maker() as db:
+            with pytest.raises(ValueError):
+                await canvas_runner.set_shot_dialogue(db, pid, "no-such-shot", "x")
+            shot_id = (
+                await db.execute(
+                    select(ProjectShot.shot_id).where(
+                        ProjectShot.project_id == pid, ProjectShot.shot_no == "1"
+                    )
+                )
+            ).scalar_one()
+            with pytest.raises(ValueError) as e:
+                await canvas_runner.set_shot_dialogue(db, pid, shot_id, "x" * 2001)
+            assert "太长" in str(e.value)
+
+    _run(scenario)
+
+
+def test_the_workbench_lists_all_video_candidates():
+    """候选不能在后端截断：补跑几次就超过 3 条，截断后第 4 条以后永远点不到。"""
+    async def scenario(maker, started):  # noqa: ANN001, ARG001
+        pid = await _seed(maker, _doc_with_video())
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        for i in range(6):
+            await _seed_video(maker, pid, "1", f"s1-{i}.mp4")
+        async with maker() as db:
+            data = await canvas_runner.list_shots(db, pid)
+        shot = next(s for s in data["shots"] if s["no"] == "1")
+        assert len(shot["videos"]) == 6, f"只回了 {len(shot['videos'])} 条候选"
+
+    _run(scenario)
+
+
+def test_the_workbench_knows_which_film_node_consumes_the_shots():
+    """「用所选重出成片」要能直接跑那个节点：工作台得知道它接在哪。"""
+    async def scenario(maker, started):  # noqa: ANN001, ARG001
+        doc = _doc_with_video()
+        doc["nodes"].append(
+            {
+                "id": "film",
+                "type": "film",
+                "position": {"x": 900, "y": 0},
+                "data": {},
+            }
+        )
+        doc["edges"].append({"id": "e3", "source": "sv", "target": "film"})
+        pid = await _seed(maker, doc)
+        await canvas_runner.run_shot(pid, "1", node_id="simg")
+        async with maker() as db:
+            data = await canvas_runner.list_shots(db, pid)
+        assert data["filmNodeId"] == "film"
+
+        # 没接成片时如实给空串，前端据此把按钮置灰
+        pid2 = await _seed(maker, _doc_with_video())
+        await canvas_runner.run_shot(pid2, "1", node_id="simg")
+        async with maker() as db:
+            data2 = await canvas_runner.list_shots(db, pid2)
+        assert data2["filmNodeId"] == ""
+
+    _run(scenario)

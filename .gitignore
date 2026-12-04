@@ -19,6 +19,9 @@ backend/data/
 # 随包内置的引擎安装包：出包时由 make_portable.py 放进来（约 18 MB 二进制），
 # 源码仓库里不需要它——源码版没装就拿下载那条路
 backend/vendor/
+# Playwright 的截图 / trace / 报告：失败时本地看，不进仓库
+frontend/test-results/
+frontend/playwright-report/
 *.db
 *.db-wal
 *.db-shm

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Clapperboard, Play, RotateCcw, X } from "lucide-react";
+import { Check, Clapperboard, Film, Play, RotateCcw, X } from "lucide-react";
 import { api, thumbUrl } from "../api";
 import type { ShotRow, ShotTable } from "../types";
 import { Empty, Modal, Spinner } from "./common";
@@ -34,6 +34,21 @@ export default function ShotWorkbench({
   const [table, setTable] = useState<ShotTable | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
+  /** 只把「已通过」的镜头送进导演台：审过的先剪，没审的下次再说 */
+  const [onlyApproved, setOnlyApproved] = useState(false);
+  /** 正在改台词的那一镜（保存前只存在这里，不碰服务端） */
+  const [editing, setEditing] = useState<{ shotId: string; text: string } | null>(null);
+  /** 展开了全部候选的镜头（默认只摆前 3 条，补跑几次就会超过） */
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+
+  const toggleExpand = (shotId: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(shotId)) next.delete(shotId);
+      else next.add(shotId);
+      return next;
+    });
+  };
 
   const load = async () => {
     setTable(await api.listShots(projectId));
@@ -94,17 +109,72 @@ export default function ShotWorkbench({
     }
   };
 
+  /** 改台词：字幕与配音读的都是这一份，所以改完不必重跑分镜 */
+  const saveDialogue = async (shot: ShotRow) => {
+    if (!editing) return;
+    setBusy(shot.shotId);
+    try {
+      await api.setShotDialogue(projectId, shot.shotId, editing.text);
+      setEditing(null);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "保存台词失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** 复原：回到分镜表里那一句（重解析时手改标记一并清掉） */
+  const resetDialogue = async (shot: ShotRow) => {
+    setBusy(shot.shotId);
+    try {
+      await api.setShotDialogue(projectId, shot.shotId, null);
+      setEditing(null);
+      await load();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "复原台词失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /**
+   * 用所选重出成片：单跑画布上的成片节点。
+   *
+   * 成片读的就是画布上的定稿（`data.picks`），所以这里不用把选片再传一遍；
+   * 本地 ffmpeg 合成，不调模型、不花钱，因此不做二次确认。
+   */
+  const rerunFilm = async () => {
+    const filmId = table?.filmNodeId;
+    if (!filmId) return;
+    setBusy("film");
+    try {
+      await api.runCanvas(projectId, filmId);
+      toast.success("已按所选镜头开始重出成片（本地合成，不调模型）");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "重出成片失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
   const shots = table?.shots ?? [];
 
   /**
    * 送导演台：**按镜号顺序**取每镜的成片——选过的用选的那条，没选过的用最新一条。
    * 没有视频的镜头跳过（在 footer 里说清跳了几镜），不拿空位去占时间线。
+   * 勾了「只送已通过」就再按审核状态筛一遍：审核结果直接决定剪哪些，不用另外导出清单。
    */
-  const sendable = shots
-    .map((s) => s.pickedAssetId ?? s.videos[0]?.id ?? 0)
-    .filter((id) => id > 0);
-  const missing = shots.filter((s) => !(s.pickedAssetId ?? s.videos[0]?.id)).length;
+  const planned = shots.map((s) => ({ shot: s, assetId: s.pickedAssetId ?? s.videos[0]?.id ?? 0 }));
+  const usable = planned.filter((x) => x.assetId > 0);
+  const sending = onlyApproved
+    ? usable.filter((x) => x.shot.status === "approved")
+    : usable;
+  const sendable = sending.map((x) => x.assetId);
+  const missing = planned.length - usable.length;
   const pickedCount = shots.filter((s) => s.pickedAssetId).length;
+  const approvedCount = shots.filter((s) => s.status === "approved").length;
+  const skippedByReview = usable.length - sending.length;
 
   return (
     <Modal
@@ -116,8 +186,31 @@ export default function ShotWorkbench({
           <span className="canvas-dialog-hint">
             {pickedCount > 0 ? `已选 ${pickedCount} 镜；` : ""}
             {missing > 0 ? `${missing} 镜还没有视频（会跳过）。` : ""}
+            {onlyApproved && skippedByReview > 0
+              ? `${skippedByReview} 镜没通过审核（这次不送）。`
+              : ""}
             送导演台会按镜号顺序排好，选过的用选的那条、没选过的用最新一条。
           </span>
+          <label className="canvas-check" title="只把审核通过的镜头送进时间线">
+            <input
+              type="checkbox"
+              checked={onlyApproved}
+              onChange={(e) => setOnlyApproved(e.target.checked)}
+            />
+            <span>只送已通过（{approvedCount} 镜）</span>
+          </label>
+          <button
+            className="btn btn-ghost btn-sm"
+            disabled={sendable.length < 2 || !table?.filmNodeId || !!busy}
+            onClick={() => void rerunFilm()}
+            title={
+              table?.filmNodeId
+                ? "按当前所选镜头重出成片（本地 ffmpeg 合成，不调模型）"
+                : "这条链上还没有接成片节点"
+            }
+          >
+            <Film size={13} /> 用所选重出成片
+          </button>
           <button
             className="btn btn-primary btn-sm"
             disabled={sendable.length === 0 || !!busy}
@@ -170,43 +263,110 @@ export default function ShotWorkbench({
                 {s.videos.length === 0 ? (
                   <span className="muted">还没有</span>
                 ) : (
-                  s.videos.slice(0, 3).map((v) => {
-                    const picked = s.pickedAssetId === v.id;
-                    return (
-                      <div
-                        key={v.id}
-                        style={{ display: "flex", flexDirection: "column", gap: 4, width: 96 }}
+                  <>
+                    {(expanded.has(s.shotId) ? s.videos : s.videos.slice(0, 3)).map((v) => {
+                      const picked = s.pickedAssetId === v.id;
+                      return (
+                        <div
+                          key={v.id}
+                          style={{ display: "flex", flexDirection: "column", gap: 4, width: 96 }}
+                        >
+                          <a
+                            className="shot-video"
+                            href={v.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={v.title}
+                            style={
+                              picked
+                                ? { outline: "2px solid var(--ok, #22c55e)", outlineOffset: -2 }
+                                : undefined
+                            }
+                          >
+                            <img src={thumbUrl(v.url, 320)} alt={`镜头 ${s.no} 视频候选`} />
+                            {v.duration ? <em>{v.duration}s</em> : null}
+                          </a>
+                          <button
+                            className="btn btn-ghost btn-xs"
+                            disabled={busy === s.shotId}
+                            onClick={() => void pick(s, picked ? null : v.id)}
+                            title={picked ? "取消选用这一条" : "这一镜用这条视频"}
+                          >
+                            {picked ? "已选" : "选用"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                    {s.videos.length > 3 && (
+                      <button
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => toggleExpand(s.shotId)}
+                        title="看这一镜的全部候选"
                       >
-                        <a
-                          className="shot-video"
-                          href={v.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          title={v.title}
-                          style={
-                            picked
-                              ? { outline: "2px solid var(--ok, #22c55e)", outlineOffset: -2 }
-                              : undefined
-                          }
-                        >
-                          <img src={thumbUrl(v.url, 320)} alt={`镜头 ${s.no} 视频候选`} />
-                          {v.duration ? <em>{v.duration}s</em> : null}
-                        </a>
-                        <button
-                          className="btn btn-ghost btn-xs"
-                          disabled={!!busy}
-                          onClick={() => void pick(s, picked ? null : v.id)}
-                          title={picked ? "取消选用这一条" : "这一镜用这条视频"}
-                        >
-                          {picked ? "已选" : "选用"}
-                        </button>
-                      </div>
-                    );
-                  })
+                        {expanded.has(s.shotId) ? "收起" : `还有 ${s.videos.length - 3} 条`}
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
-              <div className="shot-dialogue" title={s.dialogue}>
-                {s.dialogue || "—"}
+              <div className="shot-dialogue">
+                {editing?.shotId === s.shotId ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                    <textarea
+                      className="textarea"
+                      rows={3}
+                      value={editing.text}
+                      onChange={(e) => setEditing({ shotId: s.shotId, text: e.target.value })}
+                      placeholder="这一镜的台词（字幕与配音都读它）"
+                    />
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <button
+                        className="btn btn-primary btn-xs"
+                        disabled={busy === s.shotId}
+                        onClick={() => void saveDialogue(s)}
+                        title="保存这句台词"
+                      >
+                        保存
+                      </button>
+                      {s.dialogueEdited && (
+                        <button
+                          className="btn btn-ghost btn-xs"
+                          disabled={busy === s.shotId}
+                          onClick={() => void resetDialogue(s)}
+                          title="放弃手改，回到分镜表里的那一句"
+                        >
+                          复原
+                        </button>
+                      )}
+                      <button
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => setEditing(null)}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: "text" }}
+                    title="点一下改这句台词（字幕与配音都读这一份）"
+                    onClick={() => setEditing({ shotId: s.shotId, text: s.dialogue })}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        setEditing({ shotId: s.shotId, text: s.dialogue });
+                      }
+                    }}
+                  >
+                    {s.dialogue || "—"}
+                    {s.dialogueEdited && (
+                      <em className="canvas-doc-count" title="这句是手改的，重解析分镜表不会覆盖">
+                        （手改）
+                      </em>
+                    )}
+                  </span>
+                )}
               </div>
               <div>
                 <span
@@ -225,7 +385,7 @@ export default function ShotWorkbench({
                 <button
                   className="btn btn-ghost btn-xs"
                   onClick={() => void rerun(s)}
-                  disabled={!!busy}
+                  disabled={busy === s.shotId}
                   title="只补跑这一镜（其余镜头与已选结果不动）"
                 >
                   {busy === s.shotId ? <Spinner /> : <Play size={12} />}
@@ -234,7 +394,7 @@ export default function ShotWorkbench({
                 <button
                   className="btn btn-ghost btn-xs"
                   onClick={() => void review(s, s.status === "approved" ? "pending" : "approved")}
-                  disabled={!!busy}
+                  disabled={busy === s.shotId}
                   title={s.status === "approved" ? "取消通过" : "通过这一镜"}
                 >
                   {s.status === "approved" ? <RotateCcw size={12} /> : <Check size={12} />}
@@ -243,7 +403,7 @@ export default function ShotWorkbench({
                 <button
                   className="btn btn-ghost btn-xs"
                   onClick={() => void review(s, s.status === "rejected" ? "pending" : "rejected")}
-                  disabled={!!busy}
+                  disabled={busy === s.shotId}
                   title={s.status === "rejected" ? "取消驳回" : "驳回这一镜"}
                 >
                   <X size={12} />

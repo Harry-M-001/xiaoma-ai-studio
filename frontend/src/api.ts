@@ -579,6 +579,12 @@ export const api = {
       method: "PATCH",
       body: json({ asset_id: assetId }),
     }),
+  /** 改这一镜的台词（null = 复原成分镜表里的那句）；字幕与配音读的都是这份 */
+  setShotDialogue: (projectId: number, shotId: string, dialogue: string | null) =>
+    request<{ shotId: string; shotNo: string; dialogue: string; dialogueEdited: boolean }>(
+      `/api/canvas/${projectId}/shots/${encodeURIComponent(shotId)}/dialogue`,
+      { method: "PATCH", body: json({ dialogue }) },
+    ),
 
   // ---- 用量 ----
   /** 近 N 天的实际请求 / 成败 / 耗时 / 计划与实际对账 / Agent 用量 */

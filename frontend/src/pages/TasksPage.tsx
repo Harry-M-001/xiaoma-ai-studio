@@ -188,9 +188,9 @@ export default function TasksPage() {
                   {usage.runs.plannedCalls} / {usage.runs.actualCalls}
                 </b>
               </div>
-              <div>
-                <span>Agent 用量</span>
-                <b>{usage.agentTokens} tokens</b>
+              <div title={`Agent ${usage.agentTokens} · 文档 ${usage.docTokens ?? 0}`}>
+                <span>模型用量</span>
+                <b>{usage.tokens ?? usage.agentTokens} tokens</b>
               </div>
             </div>
             {usage.byModel.length > 0 && (

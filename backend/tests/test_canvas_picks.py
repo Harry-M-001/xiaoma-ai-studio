@@ -184,19 +184,20 @@ def test_an_unpicked_shot_still_delivers_all_its_candidates():
 
 
 def test_the_picks_survive_a_new_version():
-    """定稿跟着**镜号**走，所以「定稿 → 又生成一版」之后它仍然生效。
+    """定稿跟着**镜号**走：又生成一版之后，用户选过的那张仍然算数。
 
     这是「不用任务 id 分组」的实际回报：新版的任务 id 全变了，但镜号还是那个镜号。
+    补跑出新候选后「比较完还是觉得旧的好」很常见，工作台里也是这么摆的
+    （每镜列出全部候选、点选用）。所以定稿要能指回旧那一批——不认它的话，
+    界面上显示「已选旧的那条」，下游拿到的却是新的，用户会以为按钮坏了。
     """
 
     async def body(db) -> None:
         old = await _add_group(db, "v1", ["旧1", "旧2"], shot="1")
         new = await _add_group(db, "v2", ["新1", "新2"], shot="1")
-        # 定稿的是「第 1 镜」这张旧图，但当前版本已经是 v2
         assets = await canvas_runner._latest_task_assets(db, 1, NODE, None, {"shot:1": old[1].id})
-        # 旧那张不在当前版本里 → 这一组整组交付（定稿失效的兜底）
-        assert [a.name for a in assets] == ["新1", "新2"]
-        # 在新版里重新定稿 → 只交付那一张
+        assert [a.name for a in assets] == ["旧2"], "定稿指回旧那一版时没有生效"
+        # 在新版里重新定稿 → 只交付新版那一张
         again = await canvas_runner._latest_task_assets(db, 1, NODE, None, {"shot:1": new[1].id})
         assert [a.name for a in again] == ["新2"]
 

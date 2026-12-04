@@ -73,6 +73,12 @@ class ShotPickIn(BaseModel):
     asset_id: int | None = None
 
 
+class ShotDialogueIn(BaseModel):
+    """这一镜的台词；`dialogue=None` = 复原成分镜表里的那一句。"""
+
+    dialogue: str | None = None
+
+
 @router.get("/contract")
 async def canvas_contract() -> dict:
     """节点契约下发：前端属性面板与连线校验的数据源。"""
@@ -370,6 +376,19 @@ async def pick_shot_video(
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.patch("/{project_id}/shots/{shot_id}/dialogue")
+async def set_shot_dialogue(
+    project_id: int, shot_id: str, payload: ShotDialogueIn, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """改这一镜的台词（`dialogue=null` 复原）。字幕与配音读的都是这一份。"""
+    try:
+        return await canvas_runner.set_shot_dialogue(
+            db, project_id, shot_id, payload.dialogue
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/{project_id}/run-summary")
 async def run_summary(project_id: int, run_id: str = "") -> dict:
     """跑完之后对一次账：这一跑实际派了多少次、成了几条、失败几条、出了多少产物。
@@ -414,14 +433,38 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
             tasks_by_node.setdefault(t.canvas_node_id, []).append(t)
             task_ids.append(t.id)
 
+    # 只查这一张画布的任务产物。以前这里查「全库所有图片/视频/文档」，
+    # 每 2 秒一次的状态轮询会把别的项目几十万个资产也扫一遍——画布一大就越来越慢。
+    asset_by_task: dict[int, list[Asset]] = {}
+    if task_ids:
+        asset_rows = await db.execute(select(Asset).where(Asset.task_id.in_(task_ids)))
+        for a in asset_rows.scalars().all():
+            if a.task_id is not None:
+                asset_by_task.setdefault(a.task_id, []).append(a)
+
     node_status: dict[str, dict] = {}
     node_batch: dict[str, list[Task]] = {}
     for nid, tasks in tasks_by_node.items():
         latest = tasks[0]
         groups = canvas_runner.group_versions(tasks)
-        chosen = canvas_runner.pick_version(groups, pins.get(nid))
-        # 一版 = 一次运行；节点状态里的「产物」永远指当前那一版
-        batch_tasks = chosen["tasks"] if chosen else [latest]
+        pin = pins.get(nid)
+        chosen = canvas_runner.pick_version(groups, pin)
+        # 一版 = 一次运行；节点状态里的「产物」永远指当前那一版。
+        # 逐镜节点是唯一的例外：按镜补跑会不断累积候选，节点面板要把**全部候选**
+        # 按镜号摆出来（不按定稿收缩）——否则用户没法比较、也没法改选。
+        shot_scoped = any(canvas_runner.read_task_params(t).get("shot_no") for t in tasks)
+        if shot_scoped:
+            batch_tasks = sorted(
+                tasks,
+                key=lambda t: (
+                    canvas_runner.shot_sort_key(
+                        str(canvas_runner.read_task_params(t).get("shot_no") or "")
+                    ),
+                    -t.id,
+                ),
+            )
+        else:
+            batch_tasks = chosen["tasks"] if chosen else [latest]
         node_batch[nid] = batch_tasks
         node_status[nid] = {
             "taskId": latest.id,
@@ -436,21 +479,17 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
             "versionLatest": bool(chosen and chosen["latest"]),
         }
 
-    # 只查这一张画布的任务产物。以前这里查「全库所有图片/视频/文档」，
-    # 每 2 秒一次的状态轮询会把别的项目几十万个资产也扫一遍——画布一大就越来越慢。
-    asset_by_task: dict[int, list[Asset]] = {}
-    if task_ids:
-        asset_rows = await db.execute(select(Asset).where(Asset.task_id.in_(task_ids)))
-        for a in asset_rows.scalars().all():
-            if a.task_id is not None:
-                asset_by_task.setdefault(a.task_id, []).append(a)
-
     for nid, st in node_status.items():
         # 按任务顺序铺平产物（同一批任务是按资产表行序 / 镜号建的），
-        # 每个产物带上展示标签（镜号 / 资产名），前端网格才认得出哪张是哪张
+        # 每个产物带上展示标签（镜号 / 资产名），前端网格才认得出哪张是哪张。
+        # 逐镜节点的批次已是镜号顺序（见 merge_shot_tasks），不能再按 id 排——
+        # 补跑出来的第 7 镜 id 最大，按 id 排会跑到最后一格。
+        batch = node_batch[nid]
+        shot_scoped = bool(batch) and bool(canvas_runner.read_task_params(batch[0]).get("shot_no"))
+        ordered_tasks = batch if shot_scoped else sorted(batch, key=lambda x: x.id)
         views: list[dict] = []
         doc_asset: Asset | None = None
-        for t in sorted(node_batch[nid], key=lambda x: x.id):
+        for t in ordered_tasks:
             tparams = canvas_runner.read_task_params(t)
             for a in asset_by_task.get(t.id, []):
                 views.append(canvas_runner.asset_view(a, tparams))

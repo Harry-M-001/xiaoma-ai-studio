@@ -25,11 +25,16 @@ SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSe
 
 @event.listens_for(engine.sync_engine, "connect")
 def _set_sqlite_pragma(dbapi_connection, connection_record):  # noqa: ANN001
-    """开启 WAL 与外键约束，提升 SQLite 并发与一致性。"""
+    """开启 WAL 与外键约束，提升 SQLite 并发与一致性。
+
+    `busy_timeout` 给到 20 秒（原来是 5 秒）：逐镜出片一次会有十几条任务同时完成，
+    每条都要写一次资产。5 秒等不到就报 `database is locked`——而这时视频**已经生成完**，
+    写库失败等于把这一条付过费的产物丢掉。等久一点只是慢，失败是丢东西。
+    """
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA foreign_keys=ON")
-    cursor.execute("PRAGMA busy_timeout=5000")
+    cursor.execute("PRAGMA busy_timeout=20000")
     cursor.close()
 
 

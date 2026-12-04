@@ -5,13 +5,15 @@
   文档节点分块续写时一块一个任务）。
 - **计划请求** = 整图运行受理时的预估（canvas_runs.expected）。它和实际对得上对不上，
   正是「这一跑到底发了几次」要看的东西。
-- **上游回报用量**：只有 Agent 步骤落了 token 数（供应商没回就没有）；不猜。
+- **上游回报用量**：Agent 步骤与文档节点（`tasks.params_json.tokens`）都落 token 数；
+  供应商没回就是 0，不猜。
 - **估算费用**：本机不内置价目表——价格随服务商、模型、时段变化，硬编码一个数字
   只会给出看起来精确、实际没用的结论。这里如实说明「不估算」，让用户拿请求数去对账。
 """
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from typing import Any
 
@@ -55,8 +57,14 @@ async def summarize(
     by_kind: dict[str, dict[str, int]] = {}
     by_model: dict[str, dict[str, Any]] = {}
     durations: list[int] = []
+    doc_tokens = 0
     for t in tasks:
         status[t.status] = status.get(t.status, 0) + 1
+        if t.kind == "text" and t.status == "completed":
+            try:
+                doc_tokens += int(json.loads(t.params_json or "{}").get("tokens") or 0)
+            except (TypeError, ValueError):
+                pass
         k = t.kind or "unknown"
         slot = by_kind.setdefault(k, {"kind": k, "total": 0, "failed": 0})
         slot["total"] += 1
@@ -120,6 +128,9 @@ async def summarize(
             "actualCalls": actual_for_runs,
         },
         "agentTokens": agent_tokens,
+        # 文档节点（自动链）生成时上游回报的 token：以前只有 Agent 有这一项，
+        "docTokens": doc_tokens,
+        "tokens": agent_tokens + doc_tokens,
         "cost": {
             "ready": False,
             "currency": "",
