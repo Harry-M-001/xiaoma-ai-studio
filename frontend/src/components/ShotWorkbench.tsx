@@ -36,6 +36,8 @@ export default function ShotWorkbench({
   const [busy, setBusy] = useState("");
   /** 只把「已通过」的镜头送进导演台：审过的先剪，没审的下次再说 */
   const [onlyApproved, setOnlyApproved] = useState(false);
+  /** 表格筛选：只看未选片 / 未通过，12 镜以上时不用一行行找 */
+  const [filter, setFilter] = useState<"all" | "unpicked" | "unapproved">("all");
   /** 正在改台词的那一镜（保存前只存在这里，不碰服务端） */
   const [editing, setEditing] = useState<{ shotId: string; text: string } | null>(null);
   /** 展开了全部候选的镜头（默认只摆前 3 条，补跑几次就会超过） */
@@ -150,7 +152,24 @@ export default function ShotWorkbench({
     setBusy("film");
     try {
       await api.runCanvas(projectId, filmId);
-      toast.success("已按所选镜头开始重出成片（本地合成，不调模型）");
+      toast.success("已按所选镜头开始重出成片…");
+      // 成片是本地合成，通常几十秒；给个明确结论，免得用户不知道回哪儿看
+      const deadline = Date.now() + 180_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 2000));
+        const status = await api.canvasStatus(projectId);
+        const node = status.nodes[filmId];
+        if (!node) continue;
+        if (node.status === "completed") {
+          toast.success("成片已重出（画布上的成片节点）");
+          return;
+        }
+        if (node.status === "failed") {
+          toast.error(node.error || "成片失败，任务中心里能看原因");
+          return;
+        }
+      }
+      toast.error("成片还在合成，去任务中心看进度");
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "重出成片失败");
     } finally {
@@ -175,6 +194,14 @@ export default function ShotWorkbench({
   const pickedCount = shots.filter((s) => s.pickedAssetId).length;
   const approvedCount = shots.filter((s) => s.status === "approved").length;
   const skippedByReview = usable.length - sending.length;
+  /** 只是屏幕上的筛选：送导演台 / 重出成片仍然按全部镜头算 */
+  const visibleShots = shots.filter((s) =>
+    filter === "all"
+      ? true
+      : filter === "unpicked"
+        ? !s.pickedAssetId
+        : s.status !== "approved",
+  );
 
   return (
     <Modal
@@ -236,7 +263,21 @@ export default function ShotWorkbench({
           desc="先把「分镜」节点接给逐镜出片或分镜图节点跑一次，这里会按镜号列出每一镜。"
         />
       ) : (
-        <div className="shot-table">
+        <>
+          <div className="row" style={{ justifyContent: "flex-end", marginBottom: 8 }}>
+            <select
+              className="input"
+              style={{ width: 160 }}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as typeof filter)}
+              title="只是表格筛选，不影响送导演台与重出成片"
+            >
+              <option value="all">全部镜头（{shots.length}）</option>
+              <option value="unpicked">只看未选片</option>
+              <option value="unapproved">只看未通过</option>
+            </select>
+          </div>
+          <div className="shot-table">
           <div className="shot-row shot-head">
             <span>镜头</span>
             <span>首帧</span>
@@ -245,7 +286,7 @@ export default function ShotWorkbench({
             <span>审核</span>
             <span />
           </div>
-          {shots.map((s) => (
+          {visibleShots.map((s) => (
             <div className="shot-row" key={s.shotId}>
               <div className="shot-no">
                 <b>#{s.no}</b>
@@ -412,7 +453,8 @@ export default function ShotWorkbench({
               </div>
             </div>
           ))}
-        </div>
+          </div>
+        </>
       )}
     </Modal>
   );

@@ -14,6 +14,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.models import Asset
 from app.services import canvas_runner, doc_service
 from app.services.doc_service import AgentSpec
+from app.services.runner import runner
+
+
+class _StreamOnlyAdapter:
+    """方舟 / 百炼 / KIE 这类：只有流式，没有 chat_once。"""
+
+    supports_chat_once = False
+
+    async def chat_stream(self, model, messages, temperature=0.7, max_tokens=None):  # noqa: ANN001, ARG002
+        for piece in ("你", "好"):
+            yield piece
+
+    async def chat_once(self, *args, **kwargs):  # noqa: ANN002, ARG002
+        raise AssertionError("不支持非流式的适配器不该被调 chat_once")
+
+
+class _OnceAdapter:
+    """OpenAI 兼容系：实现了 chat_once，能回报 usage。"""
+
+    supports_chat_once = True
+
+    async def chat_once(self, model, messages, **kwargs):  # noqa: ANN001, ARG002
+        return {"content": "分镜表", "usage": {"total_tokens": 321}}
+
+
+def test_collect_falls_back_to_stream_when_chat_once_is_unsupported():
+    """为了统计 token 把生成弄坏不划算：不支持的适配器必须退回流式，token 记 0。"""
+    text, tokens = asyncio.run(runner._collect(_StreamOnlyAdapter(), "m", [], 0.2, 100))
+    assert text == "你好"
+    assert tokens == 0, "拿不到 usage 时应当记 0，而不是瞎猜一个数"
+
+
+def test_collect_reads_usage_when_chat_once_is_supported():
+    text, tokens = asyncio.run(runner._collect(_OnceAdapter(), "m", [], 0.2, 100))
+    assert text == "分镜表"
+    assert tokens == 321
 
 
 def _spec(**kw) -> AgentSpec:

@@ -13,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import SessionLocal
+from app.deps import require_auth
 from app.models import Asset, Project, ProjectShot, Task
 from app.registry.canvas_nodes import (
     CANVAS_SCHEMA_VERSION,
@@ -23,10 +24,15 @@ from app.registry.canvas_nodes import (
 from app.schemas import AssetOut
 from app.services import canvas_agent, canvas_runner, ffmpeg_service, storage
 
-router = APIRouter(prefix="/api/canvas", tags=["canvas"])
+router = APIRouter(prefix="/api/canvas", tags=["canvas"], dependencies=[Depends(require_auth)])
 
 # 状态查询一次最多回看多少个任务（资产链批量运行后单节点任务很多）
 _MAX_STATUS_TASKS = 2000
+
+# 逐镜节点在状态里每镜最多列几条候选：状态是每 2–3 秒一次的轮询，
+# 而按镜补跑会不断累积候选（12 镜 × 10 版 = 120 条 URL）。
+# 面板只需要「能看一眼、能点定稿」，全部候选去工作台（/shots）看。
+_STATUS_SHOT_CANDIDATES = 6
 
 
 async def get_db() -> AsyncSession:
@@ -454,7 +460,13 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
         # 按镜号摆出来（不按定稿收缩）——否则用户没法比较、也没法改选。
         shot_scoped = any(canvas_runner.read_task_params(t).get("shot_no") for t in tasks)
         if shot_scoped:
-            batch_tasks = sorted(
+            # 状态看「每镜最新那条」：旧的一次失败不该把整个节点永久标成失败
+            status_tasks = canvas_runner.merge_shot_tasks(tasks, str(pin or "").strip())
+            # 产物看候选：每镜最多列 _STATUS_SHOT_CANDIDATES 条（新的在前），
+            # 全部候选去工作台看——状态是 2–3 秒一次的轮询，不该背着几十条历史候选
+            display_tasks: list[Task] = []
+            listed: dict[str, int] = {}
+            for t in sorted(
                 tasks,
                 key=lambda t: (
                     canvas_runner.shot_sort_key(
@@ -462,15 +474,21 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
                     ),
                     -t.id,
                 ),
-            )
+            ):
+                shot = str(canvas_runner.read_task_params(t).get("shot_no") or "")
+                if listed.get(shot, 0) >= _STATUS_SHOT_CANDIDATES:
+                    continue
+                listed[shot] = listed.get(shot, 0) + 1
+                display_tasks.append(t)
         else:
-            batch_tasks = chosen["tasks"] if chosen else [latest]
-        node_batch[nid] = batch_tasks
+            status_tasks = chosen["tasks"] if chosen else [latest]
+            display_tasks = status_tasks
+        node_batch[nid] = display_tasks
         node_status[nid] = {
             "taskId": latest.id,
-            **_aggregate_status(batch_tasks),
+            **_aggregate_status(status_tasks),
             "assetId": None,
-            "taskCount": len(batch_tasks),
+            "taskCount": len(status_tasks),
             "injectedNames": canvas_runner.read_task_params(latest).get("injected_names") or [],
             # 版本：第 N 版 / 共 M 版；`versionLatest` 为 false 时前端要标出「不是最新」
             "versionIndex": chosen["index"] if chosen else 0,

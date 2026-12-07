@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
+
+from app.deps import require_auth
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +23,7 @@ from app.services import comfy_workflow_service as svc
 from app.services import config_center_service as cc
 from app.services import provider_store
 
-router = APIRouter(prefix="/api/comfy", tags=["comfy"])
+router = APIRouter(prefix="/api/comfy", tags=["comfy"], dependencies=[Depends(require_auth)])
 
 ROOT_CONFIG_KEY = "comfy.root"
 

@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from app.deps import require_auth
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,7 +17,7 @@ from app.database import SessionLocal
 from app.models import Project
 from app.schemas import UtcDateTime
 
-router = APIRouter(prefix="/api/projects", tags=["projects"])
+router = APIRouter(prefix="/api/projects", tags=["projects"], dependencies=[Depends(require_auth)])
 
 
 async def get_db() -> AsyncSession:

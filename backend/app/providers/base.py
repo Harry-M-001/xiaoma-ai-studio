@@ -162,6 +162,11 @@ class BaseAdapter(ABC):
 
     kind: str = "base"
 
+    # 这个适配器是否真的实现了 `chat_once`（非流式 + 工具调用）。
+    # 只有实现了的才好在需要 usage 的地方用非流式；否则（方舟 / 百炼 / KIE）
+    # 必须退回 `chat_stream`——为了统计 token 把生成弄坏是不划算的。
+    supports_chat_once: bool = False
+
     def __init__(self, base_url: str, api_key: str) -> None:
         self.base_url = normalize_base_url(base_url)
         self.api_key = api_key or ""

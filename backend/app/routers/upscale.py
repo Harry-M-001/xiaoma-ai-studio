@@ -10,6 +10,8 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException
+
+from app.deps import require_auth
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,7 +33,7 @@ from app.services.runner import runner
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/upscale", tags=["upscale"])
+router = APIRouter(prefix="/api/upscale", tags=["upscale"], dependencies=[Depends(require_auth)])
 
 
 async def get_db() -> AsyncSession:

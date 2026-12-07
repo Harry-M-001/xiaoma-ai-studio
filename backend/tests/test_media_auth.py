@@ -23,6 +23,7 @@ sys.path.insert(0, str(BACKEND))
 from app.config import settings  # noqa: E402
 from app.deps import require_auth  # noqa: E402
 from app.main import AuthStaticFiles  # noqa: E402
+from app.routers import canvas as canvas_router  # noqa: E402
 from app.routers import system  # noqa: E402
 from app.security import AUTH_COOKIE, issue_auth_token  # noqa: E402
 
@@ -52,6 +53,53 @@ def client(tmp_path):
 
 def _login(client: TestClient, password: str):
     return client.post("/api/auth/login", json={"password": password})
+
+
+# ------------------------------------------------------------------ 业务接口也要口令
+#
+# 以前口令只挂在「模型服务 / 生成 / 系统」这些路由上，画布、项目、Agent、导演台
+# 一条都没挂：设了口令又把 HOST 改成 0.0.0.0 时，同网段的人能直接读画布、
+# 驱动 Agent 花钱。这里把「哪些路由必须挂」钉死，免得以后新增路由又漏掉。
+
+_PROTECTED_ROUTERS = (
+    "agent",
+    "canvas",
+    "comfy",
+    "director",
+    "engines",
+    "interpolate",
+    "projects",
+    "subtitles",
+    "upscale",
+    "workflows",
+)
+
+
+def test_artifact_routers_all_require_auth():
+    for name in _PROTECTED_ROUTERS:
+        text = (BACKEND / "app" / "routers" / f"{name}.py").read_text(encoding="utf-8")
+        line = next(
+            (ln for ln in text.splitlines() if ln.startswith("router = APIRouter(")), ""
+        )
+        assert "dependencies=[Depends(require_auth)]" in line, (
+            f"{name} 路由没有挂 require_auth：设了口令它照样对外开放"
+        )
+
+
+def test_canvas_api_rejects_requests_without_a_token(monkeypatch):
+    """真跑一条：设了口令之后，画布接口没令牌必须 401，带令牌才放行。"""
+    mini = FastAPI()
+    mini.include_router(canvas_router.router)
+    monkeypatch.setattr(settings, "APP_PASSWORD", "pw")
+
+    with TestClient(mini) as c:
+        assert c.get("/api/canvas/contract").status_code == 401
+        token = issue_auth_token()
+        resp = c.get("/api/canvas/contract", headers={"Authorization": f"Bearer {token}"})
+        assert resp.status_code == 200, resp.text
+        # Cookie 也要认：媒体与部分直达链接只能靠它
+        c.cookies.set(AUTH_COOKIE, token)
+        assert c.get("/api/canvas/contract").status_code == 200
 
 
 # ------------------------------------------------------------------ 登录下发 Cookie

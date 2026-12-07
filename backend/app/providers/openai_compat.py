@@ -98,6 +98,7 @@ def _audio_content_type(resp: httpx.Response) -> str:
 
 class OpenAICompatAdapter(BaseAdapter):
     kind = "openai"
+    supports_chat_once = True
 
     async def test_connection(self, model: str | None = None) -> None:
         if not self.base_url:

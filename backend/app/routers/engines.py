@@ -18,13 +18,13 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import get_db
+from app.deps import get_db, require_auth
 from app.services import engine_install as ei
 from app.services import local_engines as le
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/engines", tags=["engines"])
+router = APIRouter(prefix="/api/engines", tags=["engines"], dependencies=[Depends(require_auth)])
 
 
 def _hw_dict(hw: le.Hardware) -> dict:

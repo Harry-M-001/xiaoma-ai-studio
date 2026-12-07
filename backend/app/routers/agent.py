@@ -22,7 +22,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.deps import get_db
+from app.deps import get_db, require_auth
 from app.models import AgentProject, AgentSession, AgentStep, Asset
 from app.providers.base import AdapterError
 from app.schemas import ModelOption
@@ -39,7 +39,7 @@ from app.services import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/agent", tags=["agent"])
+router = APIRouter(prefix="/api/agent", tags=["agent"], dependencies=[Depends(require_auth)])
 
 #: `/goal` 正在持续监测的会话 → 停止信号。请求没结束时这一条一直在，
 #: 既用来点「停止」，也用来挡住同一会话的第二次发送。

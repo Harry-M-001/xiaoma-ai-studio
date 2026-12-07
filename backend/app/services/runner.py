@@ -840,22 +840,34 @@ class TaskRunner:
     ) -> tuple[str, int]:
         """跑一次文本调用，返回（完整文本，上游回报的 token 数）。
 
-        走非流式（`chat_once`）而不是逐段拼接：usage 只在完整响应里稳定带回，
-        流式各家要不要给、字段叫什么都不一样。文档节点本来就是跑完才落盘的用户看不到
-        「打字机」效果，所以换成非流式不损失体验，却能把用量如实记下来。
+        只有真的实现了 `chat_once` 的适配器（OpenAI 兼容系）才走非流式：usage 只在
+        完整响应里稳定带回。方舟 / 百炼 / KIE 没实现它，硬走非流式会直接报
+        「不支持工具调用」——为了统计 token 把生成弄坏不划算，所以它们照旧流式、
+        token 记 0（不猜）。
         """
-        result = await adapter.chat_once(
+        if getattr(adapter, "supports_chat_once", False):
+            result = await adapter.chat_once(
+                model, messages, temperature=temperature, max_tokens=max_tokens
+            )
+            text = str(result.get("content") or "").strip()
+            if not text:
+                raise AdapterError("模型返回了空内容，请重试或更换模型")
+            usage = result.get("usage") or {}
+            try:
+                tokens = int(usage.get("total_tokens") or 0)
+            except (TypeError, ValueError):
+                tokens = 0
+            return text, tokens
+
+        parts: list[str] = []
+        async for piece in adapter.chat_stream(
             model, messages, temperature=temperature, max_tokens=max_tokens
-        )
-        text = str(result.get("content") or "").strip()
+        ):
+            parts.append(piece)
+        text = "".join(parts).strip()
         if not text:
             raise AdapterError("模型返回了空内容，请重试或更换模型")
-        usage = result.get("usage") or {}
-        try:
-            tokens = int(usage.get("total_tokens") or 0)
-        except (TypeError, ValueError):
-            tokens = 0
-        return text, tokens
+        return text, 0
 
     async def _set_progress(self, task_id: int, value: int) -> None:
         async with SessionLocal() as db:

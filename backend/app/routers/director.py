@@ -12,6 +12,8 @@ import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+
+from app.deps import require_auth
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -41,7 +43,7 @@ from app.services import (
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/director", tags=["director"])
+router = APIRouter(prefix="/api/director", tags=["director"], dependencies=[Depends(require_auth)])
 
 _DEFAULT_VIDEO_LIMIT_MB = 500
 

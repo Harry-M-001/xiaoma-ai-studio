@@ -21,14 +21,16 @@ from __future__ import annotations
 import base64
 import logging
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.deps import require_auth
 
 from app.schemas import SubtitlePreviewIn
 from app.services import ffmpeg_service, subtitle_fonts, subtitles
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/subtitles", tags=["subtitles"])
+router = APIRouter(prefix="/api/subtitles", tags=["subtitles"], dependencies=[Depends(require_auth)])
 
 # 预览用的示例文本：**要能一眼看出字体有没有生效、有没有缺字**。
 # 所以刻意带上繁体（漢語）、一个扩展 A 区字（㸚）与英文数字——只写「示例」两个字，

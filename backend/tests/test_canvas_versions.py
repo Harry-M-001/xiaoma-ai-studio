@@ -486,17 +486,61 @@ def test_the_status_endpoint_uses_the_same_grouping():
         assert f'"{field}"' in block, f"状态里缺 {field}"
 
 
-def test_the_status_endpoint_lists_every_shot_candidate():
-    """画布上必须能看到每一镜的全部候选（按镜号排），否则补跑之后没法比较和改选。
+def test_a_failed_rerun_shows_as_failed_but_delivery_keeps_the_last_good_one():
+    """补跑失败时：节点状态要如实变「失败」，交付仍给上一次能用的那条。
 
-    状态接口曾按「整批最新」算产物，于是按镜补跑之后节点上只剩补跑那一镜；
-    现在逐镜节点改为列出全部候选，且不按定稿收缩——定稿只在交付时生效。
+    这两件事必须分开算——用全部候选算状态会把「很久以前失败过一次」的节点
+    永久标成失败；用全部候选算交付又会把旧候选混进来。
+    """
+
+    async def body(db) -> None:  # noqa: ANN001
+        good = await _make_shot_version(db, "a", "1", "s1a")
+        bad_task = Task(
+            kind="video",
+            status="failed",
+            service_id=1,
+            model="m",
+            prompt="",
+            params_json=json.dumps({"asset_batch": "b", "shot_no": "1"}),
+            canvas_project_id=1,
+            canvas_node_id=SHOT_NODE,
+        )
+        db.add(bad_task)
+        await db.commit()
+        await db.refresh(bad_task)
+
+        delivered = await canvas_runner._latest_task_assets(db, 1, SHOT_NODE)
+        assert [a.id for a in delivered] == [good], "交付应当退回上一次成功的那条"
+
+        all_tasks = [bad_task, (await db.get(Task, 1))]
+        merged = canvas_runner.merge_shot_tasks(all_tasks)
+        assert [t.id for t in merged] == [bad_task.id], "状态应当看最新那条（失败的）"
+
+    _run(body)
+
+
+def test_the_status_endpoint_separates_state_from_candidates():
+    """状态按「每镜最新一条」判，产物按「全部候选」列，两件事不能混用一份任务集。"""
+    text = (BACKEND / "app" / "routers" / "canvas.py").read_text(encoding="utf-8")
+    start = text.index("async def canvas_status(")
+    block = text[start : text.index("async def node_versions(", start)]
+    assert "status_tasks = canvas_runner.merge_shot_tasks(" in block
+    assert "_aggregate_status(status_tasks)" in block
+    assert "display_tasks" in block, "产物没有单独一份「全部候选」"
+
+
+def test_the_status_endpoint_lists_recent_shot_candidates_without_filtering_by_pick():
+    """画布上要能看到每一镜最近的候选（按镜号排），但不能按定稿收缩。
+
+    状态是 2–3 秒一次的轮询：全部历史候选会把响应撑大，所以每条镜最多列 6 条；
+    完整候选清单在工作台（/shots）里看。
     """
     text = (BACKEND / "app" / "routers" / "canvas.py").read_text(encoding="utf-8")
     start = text.index("async def canvas_status(")
     block = text[start : text.index("async def node_versions(", start)]
     assert "shot_scoped" in block, "状态接口没有单独处理逐镜节点"
     assert "canvas_runner.shot_sort_key(" in block, "候选没有按镜号排序"
+    assert "_STATUS_SHOT_CANDIDATES" in block, "逐镜候选没有上限：轮询会越来越胖"
     assert "picks_of" not in block, "状态接口按定稿过滤了：用户看不到别的候选"
 
 
