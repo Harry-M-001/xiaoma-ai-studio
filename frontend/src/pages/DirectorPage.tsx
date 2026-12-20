@@ -33,6 +33,7 @@ import { downloadUrl } from "../components/TaskCard";
 import { Dialog } from "../components/Dialog";
 import { UpscaleDialog } from "../components/UpscaleDialog";
 import { InterpDialog } from "../components/InterpDialog";
+import { DirectorExportPanel, TimelineRemakePanel } from "../components/DirectorTimelineTools";
 import { Empty, isDone, isRunning, Spinner } from "../components/common";
 import { useToast } from "../components/Toast";
 
@@ -1170,7 +1171,13 @@ function ClipEditor({ onNavigate }: { onNavigate: (route: string) => void }) {
                 </button>
               </div>
             )}
+
+            {/* 导出时间线工程：一段也能导（不必等到能合并），因为「接着剪」不要求先出一版成片 */}
+            {clips.length > 0 && <DirectorExportPanel clips={clips} />}
           </div>
+
+          {/* 成片时间轴上的选段重拍：按画布读最近一条成片，划过一段只重跑压在上面的镜头 */}
+          <TimelineRemakePanel onNavigate={onNavigate} />
 
           {merged && (
             <div className="card director-merged">

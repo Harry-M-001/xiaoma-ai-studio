@@ -2,8 +2,16 @@ import type {
   AgentMeta,
   AppInfo,
   Asset,
+  AssetCard,
+  AssetCardImportResult,
+  AssetCardInput,
   AuditLog,
+  CanvasTimeline,
   ChatMessage,
+  DirectorExportClip,
+  DirectorExportFormat,
+  SilenceDetection,
+  TimelineRemakeResult,
   AgentPayload,
   AgentProjectInfo,
   AgentLocalStatus,
@@ -285,6 +293,64 @@ export const api = {
   deleteAsset: (id: number) =>
     request<{ ok: boolean }>(`/api/assets/${id}`, { method: "DELETE" }),
 
+  // ---------- 资产卡（跨项目设定） ----------
+  /**
+   * 列卡。给 `projectId` 时后端回「全局卡 + 这个画布的卡」，而且**项目卡在前**：
+   * 顺序是后端定的，前端不再排一遍（两处排序迟早对不上）。
+   */
+  listAssetCards: (params: { projectId?: number | null; category?: string; q?: string } = {}) => {
+    const q = new URLSearchParams();
+    if (params.projectId) q.set("project_id", String(params.projectId));
+    if (params.category) q.set("category", params.category);
+    if (params.q?.trim()) q.set("q", params.q.trim());
+    const qs = q.toString();
+    // 外层形状收两路（裸数组 / `{ items }`）：契约没写死这一层，
+    // 多兜一次总比「接口有数据、界面空着」好。
+    return request<AssetCard[] | { items: AssetCard[] }>(
+      `/api/asset-cards${qs ? `?${qs}` : ""}`
+    ).then((r) => (Array.isArray(r) ? r : (r.items ?? [])));
+  },
+  /** 建卡。`projectId` 为空 = 全局卡；同一作用域重名后端回 409 */
+  createAssetCard: (input: AssetCardInput) =>
+    request<AssetCard>("/api/asset-cards", {
+      method: "POST",
+      body: json({
+        name: input.name ?? "",
+        category: input.category ?? "",
+        visual: input.visual ?? "",
+        project_id: input.projectId ?? null,
+        image_asset_id: input.imageAssetId ?? null,
+        voice_asset_id: input.voiceAssetId ?? null,
+        voice_name: input.voiceName ?? "",
+        locked: input.locked ?? false,
+      }),
+    }),
+  /**
+   * 改卡：任意子集。带 `version` 时后端做乐观锁——服务端版本已经往前走就回 409；
+   * 锁住版本之后再换图也是 409（要换先解锁）。
+   */
+  updateAssetCard: (id: number, patch: AssetCardInput) => {
+    const body: Record<string, unknown> = {};
+    if (patch.name !== undefined) body.name = patch.name;
+    if (patch.category !== undefined) body.category = patch.category;
+    if (patch.visual !== undefined) body.visual = patch.visual;
+    if (patch.projectId !== undefined) body.project_id = patch.projectId;
+    if (patch.imageAssetId !== undefined) body.image_asset_id = patch.imageAssetId;
+    if (patch.voiceAssetId !== undefined) body.voice_asset_id = patch.voiceAssetId;
+    if (patch.voiceName !== undefined) body.voice_name = patch.voiceName;
+    if (patch.locked !== undefined) body.locked = patch.locked;
+    if (patch.version !== undefined) body.version = patch.version;
+    return request<AssetCard>(`/api/asset-cards/${id}`, { method: "PATCH", body: json(body) });
+  },
+  deleteAssetCard: (id: number) =>
+    request<{ ok: boolean }>(`/api/asset-cards/${id}`, { method: "DELETE" }),
+  /** 把某一作用域的卡导进画布（`scope: "global"` = 从全局卡导入） */
+  importAssetCards: (payload: { projectId: number; scope: "global" | "project" }) =>
+    request<AssetCardImportResult>("/api/asset-cards/import", {
+      method: "POST",
+      body: json({ project_id: payload.projectId, scope: payload.scope }),
+    }),
+
   // ---------- Agent 工作台（2.0） ----------
   agentMeta: () => request<AgentWorkspaceMeta>("/api/agent/meta"),
   /** 本机能力：档位与工作区（默认关；改动后工具清单会跟着变） */
@@ -483,6 +549,37 @@ export const api = {
   /** 补帧：**异步**（逐帧过一遍，几分钟起），返回任务；进度走既有的 getTask */
   interpolateVideo: (body: InterpolateRequest) =>
     request<Task>("/api/interpolate/video", { method: "POST", body: json(body) }),
+  // ---- 静音 / 气口（只检测不剪 / 按区间剪成新资产） ----
+  /**
+   * 检测静音段。**只回区间，不动文件**——剪不剪是下一步的事，
+   * 所以这个接口可以放心一点开就调。
+   */
+  detectSilence: (args: { assetId: number; thresholdDb?: number; minSeconds?: number }) =>
+    request<SilenceDetection>("/api/director/silence/detect", {
+      method: "POST",
+      body: json({
+        asset_id: args.assetId,
+        ...(args.thresholdDb === undefined ? {} : { threshold_db: args.thresholdDb }),
+        ...(args.minSeconds === undefined ? {} : { min_seconds: args.minSeconds }),
+      }),
+    }),
+  /**
+   * 按区间剪掉静音：产物是**新资产**（`*_去静音.mp4`），原片不动。
+   * `padding` 是每段两侧各留一点（防止把气口剪得太死）。
+   */
+  applySilence: (args: {
+    assetId: number;
+    ranges: { start: number; end: number }[];
+    padding?: number;
+  }) =>
+    request<Asset>("/api/director/silence/apply", {
+      method: "POST",
+      body: json({
+        asset_id: args.assetId,
+        ranges: args.ranges,
+        ...(args.padding === undefined ? {} : { padding: args.padding }),
+      }),
+    }),
   // ---- 项目 ----
   listProjects: () =>
     request<Project[]>("/api/projects").then((r) => (Array.isArray(r) ? r : [])),
@@ -585,6 +682,37 @@ export const api = {
       `/api/canvas/${projectId}/shots/${encodeURIComponent(shotId)}/dialogue`,
       { method: "PATCH", body: json({ dialogue }) },
     ),
+
+  /**
+   * 成片时间轴：每一镜在**成片**上的起止（配了转场会跟着变短）。
+   * `filmNodeId` / `taskId` 都不给时，后端用这个画布最近的一条成片。
+   */
+  canvasTimeline: (projectId: number, opts: { filmNodeId?: string; taskId?: number } = {}) => {
+    const q = new URLSearchParams();
+    if (opts.filmNodeId) q.set("film_node_id", opts.filmNodeId);
+    if (opts.taskId) q.set("task_id", String(opts.taskId));
+    const qs = q.toString();
+    return request<CanvasTimeline>(`/api/canvas/${projectId}/timeline${qs ? `?${qs}` : ""}`);
+  },
+  /**
+   * 选段重拍：只重跑压在这段区间上的镜头，其余镜头不动。
+   *
+   * 两个节点 id 都取自 `canvasTimeline` 回来的那个成片节点——前端手上没有别的节点 id，
+   * 也不该去猜一个（猜错的表现是「点了重拍，画布上什么都没发生」）。
+   */
+  remakeTimeline: (
+    projectId: number,
+    payload: { start: number; end: number; nodeId?: string | null; filmNodeId?: string | null },
+  ) =>
+    request<TimelineRemakeResult>(`/api/canvas/${projectId}/timeline/remake`, {
+      method: "POST",
+      body: json({
+        start: payload.start,
+        end: payload.end,
+        node_id: payload.nodeId ?? null,
+        film_node_id: payload.filmNodeId ?? null,
+      }),
+    }),
 
   // ---- 用量 ----
   /** 近 N 天的实际请求 / 成败 / 耗时 / 计划与实际对账 / Agent 用量 */
@@ -801,6 +929,82 @@ export const api = {
       body: json(snapshot),
     }),
 };
+
+// ---------- 导演台导出（回的是文件，不是 JSON） ----------
+
+/**
+ * 从 `Content-Disposition` 里取文件名。
+ *
+ * 中文名会走 RFC 5987（`filename*=UTF-8''%E4%B8%AD%E6%96%87.fcpxml`）；
+ * 只认 `filename="..."` 的话，拿到的要么是乱码、要么干脆没有名字。
+ */
+function dispositionFilename(header: string | null): string {
+  if (!header) return "";
+  const star = /filename\*\s*=\s*([^;]+)/i.exec(header);
+  if (star) {
+    const raw = star[1].trim().replace(/^["']|["']$/g, "");
+    const m = /^[^']*'[^']*'(.*)$/.exec(raw);
+    const value = m ? m[1] : raw;
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  }
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(header);
+  return (plain?.[1] ?? plain?.[2] ?? "").trim();
+}
+
+/**
+ * 导出时间线工程（fcpxml / otio）。
+ *
+ * 与其它接口不同，它回的是**文件流**——走 `request()` 会被当成 JSON 解析。
+ * 所以这里单独发一次 fetch，把 blob 与文件名拿回来，落盘交给调用方
+ * （它才知道该提示什么、该不该刷新别的状态）。
+ */
+export async function directorExport(args: {
+  format: DirectorExportFormat;
+  clips: DirectorExportClip[];
+  fps?: number;
+  name?: string;
+}): Promise<{ blob: Blob; filename: string }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const t = authToken.get();
+  if (t) headers.Authorization = `Bearer ${t}`;
+
+  const res = await fetch("/api/director/export", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      format: args.format,
+      clips: args.clips,
+      ...(args.fps === undefined ? {} : { fps: args.fps }),
+      ...(args.name ? { name: args.name } : {}),
+    }),
+  });
+
+  if (res.status === 401) {
+    authToken.clear();
+    window.dispatchEvent(new CustomEvent("xm:unauthorized"));
+    throw new ApiError("未授权，请重新输入口令", 401);
+  }
+  if (!res.ok) {
+    let detail = `导出失败（${res.status}）`;
+    try {
+      const data = await res.json();
+      if (data?.detail) detail = typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+    } catch {
+      /* 后端可能直接回了一段纯文本 */
+    }
+    throw new ApiError(detail, res.status);
+  }
+
+  const fallback = `${(args.name || "时间线").trim() || "时间线"}.${args.format}`;
+  return {
+    blob: await res.blob(),
+    filename: dispositionFilename(res.headers.get("Content-Disposition")) || fallback,
+  };
+}
 
 /* ---------------- 配置读取辅助（带默认值与类型收敛） ---------------- */
 

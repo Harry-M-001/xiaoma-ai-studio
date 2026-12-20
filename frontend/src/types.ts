@@ -1817,6 +1817,122 @@ export interface ShotTable {
   filmNodeId?: string;
 }
 
+// ---- 资产卡（跨项目设定） ----
+
+/**
+ * 一张「设定卡」：角色的视觉设定与音色，可以挂在某个画布上，也可以是全局卡。
+ *
+ * 与资产库里的**文件**是两件事：文件是一次生成的产物，卡是一条**可复用的设定**，
+ * 里面引用着形象图与音色两条资产。`projectId` 为空 = 全局卡（所有画布可用）。
+ */
+export interface AssetCard {
+  id: number;
+  name: string;
+  category: string;
+  /** 英文视觉描述：交给生图 / 生视频的提示词用 */
+  visual: string;
+  /** 归属画布；空 = 全局卡 */
+  projectId: number | null;
+  imageAssetId: number | null;
+  imageUrl: string;
+  voiceAssetId: number | null;
+  voiceUrl: string;
+  /** 音色的显示名（音色 id 本身在音频资产上，这一个是给人看的） */
+  voiceName: string;
+  /** 锁版本：锁住之后换图会被后端拒绝（要换先解锁） */
+  locked: boolean;
+  /** 乐观锁版本号：PATCH 时带上它，服务端版本已往前走就回 409 */
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 建卡 / 改卡的入参（PATCH 是任意子集，`version` 用于乐观锁） */
+export interface AssetCardInput {
+  name?: string;
+  category?: string;
+  visual?: string;
+  projectId?: number | null;
+  imageAssetId?: number | null;
+  voiceAssetId?: number | null;
+  voiceName?: string;
+  locked?: boolean;
+  version?: number;
+}
+
+/** 把全局卡导进某个画布的结果 */
+export interface AssetCardImportResult {
+  created: number;
+  skipped: number;
+  total: number;
+}
+
+// ---- 导演台：导出成片工程 ----
+
+export type DirectorExportFormat = "fcpxml" | "otio";
+
+/** 导出的一段时间线：`start` / `end` 是**源视频**秒数，省略表示整段 */
+export interface DirectorExportClip {
+  asset_id: number;
+  start?: number;
+  end?: number;
+}
+
+// ---- 导演台：成片时间轴与选段重拍 ----
+
+export interface CanvasTimelineItem {
+  index: number;
+  assetId: number;
+  name: string;
+  shotNo: string;
+  shotId: string;
+  /** 这一镜在**成片时间轴**上的起止（秒），不是源片入出点 */
+  start: number;
+  end: number;
+}
+
+export interface CanvasTimeline {
+  filmTaskId: number | null;
+  filmNodeId: string;
+  transition: string;
+  transitionSeconds: number;
+  duration: number;
+  items: CanvasTimelineItem[];
+}
+
+export interface TimelineRemakeShot {
+  shotId: string;
+  no: string;
+  start: number;
+  end: number;
+}
+
+export interface TimelineRemakeResult {
+  range: { start: number; end: number };
+  filmTaskId: number | null;
+  shots: TimelineRemakeShot[];
+  runId: string;
+  taskIds: number[];
+  taskCount: number;
+}
+
+// ---- 导演台：静音 / 气口检测 ----
+
+export interface SilenceRange {
+  start: number;
+  end: number;
+  duration: number;
+}
+
+export interface SilenceDetection {
+  duration: number;
+  thresholdDb: number;
+  minSeconds: number;
+  silences: SilenceRange[];
+  /** 这些静音加起来多长（不是「剪完剩多长」） */
+  silenceSeconds: number;
+}
+
 // ---- 备份与恢复 ----
 
 export interface BackupItem {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Download, FileText, Gauge, Images, Library, Maximize2, Play, Trash2, Upload, Video as VideoIcon } from "lucide-react";
+import { AudioLines, Download, FileText, Gauge, Images, Layers, Library, Maximize2, Play, Trash2, Upload, Video as VideoIcon, VolumeX } from "lucide-react";
 import { api, thumbUrl } from "../api";
 import type { Asset } from "../types";
 import { Empty, formatSize, formatTime, Spinner } from "../components/common";
@@ -7,6 +7,8 @@ import { useToast } from "../components/Toast";
 import Lightbox from "../components/Lightbox";
 import { UpscaleDialog } from "../components/UpscaleDialog";
 import { InterpDialog } from "../components/InterpDialog";
+import { SilenceDialog } from "../components/SilenceDialog";
+import AssetCardsPanel from "../components/AssetCardsPanel";
 import { downloadUrl } from "../components/TaskCard";
 
 const FILTERS = [
@@ -25,6 +27,13 @@ export default function AssetsPage({
   onNavigate?: (route: string) => void;
 }) {
   const toast = useToast();
+  /**
+   * 两个页签：文件 / 设定卡。
+   *
+   * 它们不是同一件事——文件是一次生成的产物，设定卡是一条**可复用的设定**
+   * （英文视觉描述 + 参考形象 + 音色）。混在一个列表里，用户既找不到文件也找不到设定。
+   */
+  const [tab, setTab] = useState<"files" | "cards">("files");
   const [filter, setFilter] = useState("");
   const [items, setItems] = useState<Asset[]>([]);
   const [total, setTotal] = useState(0);
@@ -35,6 +44,8 @@ export default function AssetsPage({
   const [upscaling, setUpscaling] = useState<Asset | null>(null);
   // 正在补帧的那个素材（弹窗里挑模型 / 目标帧率 / 显卡）。**只有视频有「帧率」这个概念**
   const [interping, setInterping] = useState<Asset | null>(null);
+  // 正在测静音的那段素材（音频或视频都可以：检测的是音轨）
+  const [silencing, setSilencing] = useState<Asset | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const load = async (kind: string, append = false) => {
@@ -90,39 +101,58 @@ export default function AssetsPage({
       <div className="page-header">
         <div>
           <div className="page-title">资产库</div>
-          <div className="page-desc">生成的图片、视频与上传的素材都保存在本地，共 {total} 个文件</div>
+          <div className="page-desc">
+            {tab === "files"
+              ? `生成的图片、视频与上传的素材都保存在本地，共 ${total} 个文件`
+              : "跨项目复用的设定卡：一条英文视觉描述 + 一张参考形象 + 一个音色，写一次哪个画布都能用。"}
+          </div>
         </div>
         <div className="row">
-          <div className="segmented">
-            {FILTERS.map((f) => (
-              <button
-                key={f.value}
-                className={filter === f.value ? "active" : ""}
-                onClick={() => setFilter(f.value)}
-              >
-                {f.label}
+          {tab === "files" && (
+            <>
+              <div className="segmented">
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.value}
+                    className={filter === f.value ? "active" : ""}
+                    onClick={() => setFilter(f.value)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <button className="btn btn-primary" onClick={() => fileInput.current?.click()} disabled={uploading}>
+                {uploading ? <Spinner light /> : <Upload size={15} />}
+                上传图片
               </button>
-            ))}
-          </div>
-          <button className="btn btn-primary" onClick={() => fileInput.current?.click()} disabled={uploading}>
-            {uploading ? <Spinner light /> : <Upload size={15} />}
-            上传图片
-          </button>
-          <input
-            ref={fileInput}
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files) upload(e.target.files);
-              e.target.value = "";
-            }}
-          />
+              <input
+                ref={fileInput}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files) upload(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+            </>
+          )}
         </div>
       </div>
 
-      {loading && items.length === 0 ? (
+      <div className="asset-tabs">
+        <button type="button" className={tab === "files" ? "on" : ""} onClick={() => setTab("files")}>
+          <Images size={14} /> 文件
+        </button>
+        <button type="button" className={tab === "cards" ? "on" : ""} onClick={() => setTab("cards")}>
+          <Layers size={14} /> 设定卡
+        </button>
+      </div>
+
+      {tab === "cards" ? (
+        <AssetCardsPanel />
+      ) : loading && items.length === 0 ? (
         <div className="loading-page">
           <span className="spinner lg" />
         </div>
@@ -196,6 +226,17 @@ export default function AssetsPage({
                       补帧
                     </button>
                   )}
+                  {/* 静音剪切：检测的是音轨，所以音频与视频都能用（文稿 / 图片没有音轨） */}
+                  {(a.kind === "audio" || a.kind === "video") && (
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      title="静音 / 气口：先测出静音段、挑要剪哪几段，再把它们剪掉（原片不动，产物是新资产）"
+                      onClick={() => setSilencing(a)}
+                    >
+                      <VolumeX size={13} />
+                      静音
+                    </button>
+                  )}
                   <a className="btn btn-ghost btn-sm" href={downloadUrl(a.id)} title="下载">
                     <Download size={13} />
                     下载
@@ -248,6 +289,22 @@ export default function AssetsPage({
           onClose={() => setInterping(null)}
           onGoEngines={onNavigate ? () => onNavigate("engines") : undefined}
           onDone={() => setInterping(null)}
+        />
+      )}
+      {silencing && (
+        <SilenceDialog
+          asset={silencing}
+          onClose={() => setSilencing(null)}
+          onApplied={(made) => {
+            // 剪出来的是**新资产**（原片还在）：按新→旧排在列表最前面。
+            // 当前筛选是图片 / 文档时它不属于这一屏，就整页重拉一次。
+            if (filter && filter !== made.kind) void load(filter);
+            else {
+              setItems((prev) => [made, ...prev]);
+              setTotal((t) => t + 1);
+            }
+            setSilencing(null);
+          }}
         />
       )}
     </div>
