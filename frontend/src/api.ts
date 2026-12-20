@@ -697,8 +697,11 @@ export const api = {
   /**
    * 选段重拍：只重跑压在这段区间上的镜头，其余镜头不动。
    *
-   * 两个节点 id 都取自 `canvasTimeline` 回来的那个成片节点——前端手上没有别的节点 id，
-   * 也不该去猜一个（猜错的表现是「点了重拍，画布上什么都没发生」）。
+   * `film_node_id` 是「选哪条成片时间轴」，取自 `canvasTimeline` 回来的那个成片节点。
+   * `node_id` 是**按镜补跑实际执行的逐镜节点**（逐镜视频 / 分镜图），与成片节点是两回事：
+   * 传成片节点会让每个命中镜头派一条整片合成任务。推荐直接省略，由后端按
+   * 「逐镜视频 → 分镜图」自己挑；真要显式指定，只能取 `GET /canvas/{id}/shots`
+   * 的 `videoNodeId`（其次 `imageNodeId`）——前端这里不猜。
    */
   remakeTimeline: (
     projectId: number,
@@ -709,7 +712,9 @@ export const api = {
       body: json({
         start: payload.start,
         end: payload.end,
-        node_id: payload.nodeId ?? null,
+        // 没有显式指定就整个字段不发：发 null 与「不发」在语义上应当等价，
+        // 但少一个字段就少一次「后端把 null 当成一个节点 id」的机会
+        ...(payload.nodeId ? { node_id: payload.nodeId } : {}),
         film_node_id: payload.filmNodeId ?? null,
       }),
     }),

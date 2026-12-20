@@ -34,12 +34,17 @@ function saveBlob(blob: Blob, filename: string) {
  *
  * 时间线上的每一段在资产库里本来就是**切好的整段**，所以 clips 只报 `asset_id`，
  * 入出点省略（省略 = 整段），不自己编一组 0 到 duration 的数。
+ *
+ * 帧率给的是常见整数档：工程是 24 / 25 / 60 帧就选对应的那一档，传过去的必须是那个整数
+ * （一律按 30 写，导回 FCP 时时间码会对不上）。
  */
+const FPS_OPTIONS = [24, 25, 30, 50, 60] as const;
+
 export function DirectorExportPanel({ clips }: { clips: Asset[] }) {
   const toast = useToast();
   const [format, setFormat] = useState<DirectorExportFormat>("fcpxml");
-  // 默认 30：AI 生成的片子大多是 24 / 30，写 25 反而每次都要改
-  const [fps, setFps] = useState(30);
+  // 默认 30：AI 生成的片子大多是 24 / 30，最常见的默认值给 30
+  const [fps, setFps] = useState<number>(30);
   const [name, setName] = useState("时间线");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -52,7 +57,8 @@ export function DirectorExportPanel({ clips }: { clips: Asset[] }) {
       const { blob, filename } = await directorExport({
         format,
         clips: clips.map((c) => ({ asset_id: c.id })),
-        fps: Number.isFinite(fps) && fps > 0 ? fps : undefined,
+        // 只发整数：契约里 fps 是整数帧率，24 / 25 / 60 的工程要传它自己那一档
+        fps: Math.round(fps) || undefined,
         name: name.trim() || undefined,
       });
       saveBlob(blob, filename);
@@ -89,16 +95,16 @@ export function DirectorExportPanel({ clips }: { clips: Asset[] }) {
         </label>
         <label className="field">
           <span>帧率</span>
-          <input
-            className="input"
-            type="number"
-            step={1}
-            min={1}
-            max={120}
-            value={fps}
-            onChange={(e) => setFps(Number(e.target.value))}
-          />
-          <span className="field-hint">写成时间基用，不改画面</span>
+          <select className="select" value={fps} onChange={(e) => setFps(Number(e.target.value))}>
+            {FPS_OPTIONS.map((v) => (
+              <option key={v} value={v}>
+                {v} fps
+              </option>
+            ))}
+          </select>
+          <span className="field-hint">
+            按工程实际帧率选（24 / 25 / 60 的就选那一档）；只写时间基，不改画面
+          </span>
         </label>
       </div>
       <div className="dir-export-foot">
@@ -302,9 +308,9 @@ export function TimelineRemakePanel({ onNavigate }: { onNavigate?: (route: strin
       const r = await api.remakeTimeline(projectId, {
         start: range.start,
         end: range.end,
-        // 两个节点 id 都用「时间轴」接口回来的那个成片节点：前端手上没有别的 id，
-        // 也不该去猜一个（猜错的表现是「点了重拍、画布上什么都没发生」）
-        nodeId: timeline.filmNodeId,
+        // `node_id`（按镜补跑实际执行的逐镜节点）**不传**：后端会按「逐镜视频 → 分镜图」
+        // 自己挑。传成片节点是错的——那会让每个命中镜头派一条整片合成任务。
+        // 真要显式指定，只能取 `/canvas/{id}/shots` 的 videoNodeId（其次 imageNodeId）。
         filmNodeId: timeline.filmNodeId,
       });
       setResult(r);
