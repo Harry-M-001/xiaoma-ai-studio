@@ -190,6 +190,59 @@ class DirectorProbeIn(BaseModel):
     asset_id: int
 
 
+class DirectorExportClipIn(BaseModel):
+    """导演台时间线上的一段。
+
+    `asset_id` 是资产库里的视频；`start` / `end` 是这段在**源视频**里的入点与出点
+    （不传 = 整段）。前端时间线本来存的就是 `clips: Asset[]`，接的时候把每段的
+    id 与用户拖过的入出点填进来即可。
+    """
+
+    asset_id: int
+    start: float | None = Field(default=None, ge=0)
+    end: float | None = Field(default=None, gt=0)
+
+
+class DirectorExportIn(BaseModel):
+    """把导演台时间线导出成可被达芬奇 / PR / 剪映导入的时间线文件。
+
+    `format` 取 `fcpxml`（优先，FCPXML 1.9）或 `otio`（OpenTimelineIO JSON）。
+    `fps` 只影响时间线的时间基（帧率），不改变素材本身。
+    """
+
+    format: str = "fcpxml"
+    clips: list[DirectorExportClipIn] = Field(default_factory=list)
+    fps: int = Field(default=30, ge=1, le=120)
+    name: str = Field(default="导演台时间线", max_length=120)
+
+
+class DirectorSilenceDetectIn(BaseModel):
+    """静音检测参数：阈值越低越「不认为是静音」，最短时长用来跳过换气声。"""
+
+    asset_id: int
+    threshold_db: float = Field(default=-30.0, ge=-80.0, le=-5.0)
+    min_seconds: float = Field(default=0.5, ge=0.1, le=10.0)
+
+
+class DirectorSilenceRangeIn(BaseModel):
+    """要剪掉的一段（秒）。与检测结果同一套坐标，前端直接回传勾选的区间。"""
+
+    start: float = Field(..., ge=0)
+    end: float = Field(..., gt=0)
+
+
+class DirectorSilenceApplyIn(BaseModel):
+    """按勾选的静音区间剪一版新片。
+
+    `padding` 是每段两端的保守留白：检测按能量阈值判静音，卡得太死会切掉
+    字头的气声。0.05 秒是实测比较稳的默认值。
+    """
+
+    asset_id: int
+    ranges: list[DirectorSilenceRangeIn] = Field(..., min_length=1)
+    padding: float = Field(default=0.05, ge=0, le=1.0)
+
+
 class DirectorExtractIn(BaseModel):
     asset_id: int
     start: float = Field(..., ge=0)
@@ -429,6 +482,80 @@ def asset_to_out(a: Any) -> AssetOut:
 class AssetList(BaseModel):
     items: list[AssetOut]
     total: int
+
+
+# ---------- 资产卡（跨项目设定） ----------
+
+class AssetCardIn(BaseModel):
+    """新建一张资产卡。
+
+    `project_id` 留空 = 全局卡（任意项目都能按名取到设定图），填项目 id =
+    只在这一张画布里生效。`visual` 是英文视觉描述，重出设定图时用。
+    """
+
+    name: str = Field(..., min_length=1, max_length=80)
+    category: str = "角色"
+    visual: str = ""
+    project_id: int | None = None
+    image_asset_id: int | None = None
+    voice_asset_id: int | None = None
+    voice_name: str = ""
+    locked: bool = False
+
+
+class AssetCardPatchIn(BaseModel):
+    """改资产卡：只改传上来的字段（`null` 也算显式传，用来清空图片 / 音色）。
+
+    `version` 传了就做乐观锁校验（与配置域同一口径）；`locked` 为 true 时
+    不允许更换设定图，要换得先在本请求里一起传 `locked=false`。
+    """
+
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    category: str | None = None
+    visual: str | None = None
+    project_id: int | None = None
+    image_asset_id: int | None = None
+    voice_asset_id: int | None = None
+    voice_name: str | None = None
+    locked: bool | None = None
+    version: int | None = None
+
+
+class AssetCardImportIn(BaseModel):
+    """把一张画布里「出过设定图的角色 / 场景 / 道具」一次性升级成资产卡。
+
+    `scope="global"`（默认）= 升级成全局卡，之后换一集也能按名取到；
+    `scope="project"` = 只在这一张画布里生效。同名卡已存在就跳过，不覆盖。
+    """
+
+    project_id: int = Field(..., ge=1)
+    scope: str = "global"
+
+
+class AssetCardOut(BaseModel):
+    """对外形状：引用资产的地方同时回 `url`，前端不用再查一次资产库。"""
+
+    id: int
+    name: str
+    category: str
+    visual: str
+    projectId: int | None = None
+    imageAssetId: int | None = None
+    imageUrl: str = ""
+    voiceAssetId: int | None = None
+    voiceUrl: str = ""
+    voiceName: str = ""
+    locked: bool
+    version: int
+    createdAt: UtcDateTime
+    updatedAt: UtcDateTime
+
+
+class AssetCardImportOut(BaseModel):
+    created: list[AssetCardOut] = []
+    skipped: int = 0
+    total: int = 0
+
 
 
 # ---------- 系统 ----------

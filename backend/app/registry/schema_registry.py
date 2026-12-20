@@ -19,6 +19,7 @@ from typing import Any
 
 from app.models import (
     AgentPrompt,
+    AssetCard,
     ConfigItem,
     DirectorStyle,
     Modality,
@@ -1337,6 +1338,49 @@ register(
                     "no glossy color grading, no perfect symmetry"
                 ),
             },
+        ],
+    )
+)
+
+
+# ============================================================
+# 注册：资产卡（跨项目设定）
+# ============================================================
+#
+# 资产卡本来是业务数据，注册进这里的理由是让它**跟着配置域一起被看见、被审计**：
+# 名字 / 类型 / 视觉描述 / 音色都是可以直接手改的字段，改错一个字母就会让
+# 下游按名解析挂不上参考图。通用管理接口（/api/admin/schema/asset_cards）
+# 因此能列出来、留痕、回滚；按名解析注入参考图的逻辑仍在
+# `services/canvas_runner._inject_asset_refs`，不经过这张注册表。
+#
+# 注意：**不要**把 asset_cards 加进 `config_transfer_service.SCOPES`——
+# 它引用的是本机的资产编号，搬到另一台机器上全是错位的。
+
+register(
+    TableSpec(
+        name="asset_cards",
+        model=AssetCard,
+        label="资产卡",
+        description=(
+            "跨项目复用的角色 / 场景 / 道具设定：名字、英文视觉描述、设定图与音色。"
+            "project_id 为空表示全局卡，任意项目都能按名取到；锁版本后设定图不可更换。"
+        ),
+        group="assets",
+        fields=[
+            FieldSpec("name", "资产名", "string", required=True, help="提示词里提到这个名字就会自动挂参考图"),
+            FieldSpec(
+                "category",
+                "类型",
+                "select",
+                options=["角色", "场景", "道具"],
+                default="角色",
+            ),
+            FieldSpec("visual", "英文视觉描述", "text", help="重出设定图时用，保证跨集形象一致"),
+            FieldSpec("project_id", "归属项目", "int", help="留空 = 全局卡，任意项目可复用"),
+            FieldSpec("image_asset_id", "设定图资产", "int", help="资产库里的图片资产编号"),
+            FieldSpec("voice_asset_id", "音色资产", "int", help="资产库里的音频资产编号"),
+            FieldSpec("voice_name", "音色名称", "string"),
+            FieldSpec("locked", "锁版本", "bool", default=False, help="锁定后不允许更换设定图"),
         ],
     )
 )

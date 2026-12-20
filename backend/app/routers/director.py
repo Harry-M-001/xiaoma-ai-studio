@@ -12,6 +12,7 @@ import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
 
 from app.deps import require_auth
 from sqlalchemy import select
@@ -21,9 +22,12 @@ from app.database import SessionLocal
 from app.models import Asset
 from app.schemas import (
     AssetOut,
+    DirectorExportIn,
     DirectorExtractIn,
     DirectorMergeIn,
     DirectorProbeIn,
+    DirectorSilenceApplyIn,
+    DirectorSilenceDetectIn,
     DirectorThumbnailIn,
     RemovalApplyIn,
     RemovalCheckIn,
@@ -38,6 +42,7 @@ from app.services import (
     subtitle_fonts,
     subtitle_removal,
     subtitles,
+    timeline_export,
     transitions,
 )
 
@@ -179,6 +184,160 @@ async def probe_video(payload: DirectorProbeIn, db: AsyncSession = Depends(get_d
     a = await _get_video_asset(db, payload.asset_id)
     meta = await ffmpeg_service.probe(storage.abs_path(a.filename))
     return meta
+
+
+@router.post("/export")
+async def export_timeline(
+    payload: DirectorExportIn, db: AsyncSession = Depends(get_db)
+) -> Response:
+    """把导演台时间线导出成 FCPXML / OTIO，直接作为文件下载。
+
+    时间线数据就是前端那份 `clips`：每段一条视频 + 可选的源入点 / 出点。这里不重新
+    渲染，只把「第几段、从哪到哪」写成剪辑软件认得的时间线文件——所以**不花模型钱、
+    也不占 CPU**，秒回。
+
+    错误码：
+    - 400 格式不认识 / 时间线为空 / 入出点不合法 / 源文件不在
+    - 404 片段引用的资产不存在或不是视频
+    """
+    try:
+        fmt = timeline_export.sanitize_format(payload.format)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if not payload.clips:
+        raise HTTPException(
+            status_code=400, detail="时间线是空的：先把要导出的片段放进导演台时间线"
+        )
+
+    clips: list[timeline_export.TimelineClip] = []
+    for idx, item in enumerate(payload.clips, 1):
+        asset = await _get_video_asset(db, item.asset_id)
+        path = storage.abs_path(asset.filename)
+        if not path.exists():
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 段的源文件不在了（{asset.original_name}），换一段再导出",
+            )
+        info = await ffmpeg_service.probe(path)
+        source = info.get("duration") or asset.duration
+        if not timeline_export.duration_ok(source):
+            raise HTTPException(
+                status_code=400,
+                detail=f"读不出第 {idx} 段的时长，没法写时间线。确认这段视频能正常播放再导出",
+            )
+        source_seconds = float(source)
+        start = 0.0 if item.start is None else float(item.start)
+        end = source_seconds if item.end is None else float(item.end)
+        if start >= source_seconds:
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 段的入点（{start:g}s）超出片长（{source_seconds:.2f}s）",
+            )
+        end = min(end, source_seconds)
+        if end <= start:
+            raise HTTPException(
+                status_code=400,
+                detail=f"第 {idx} 段的出点必须晚于入点（入 {start:g}s / 出 {end:g}s）",
+            )
+        clips.append(
+            timeline_export.TimelineClip(
+                asset_id=asset.id,
+                name=asset.original_name or path.name,
+                path=path,
+                source_seconds=source_seconds,
+                in_point=start,
+                out_seconds=end,
+                width=info.get("width") or asset.width,
+                height=info.get("height") or asset.height,
+                has_audio=bool(info.get("has_audio", True)),
+            )
+        )
+
+    body = timeline_export.render(
+        clips, fmt=fmt, name=payload.name.strip() or "导演台时间线", fps=payload.fps
+    )
+    return Response(
+        content=body,
+        media_type=timeline_export.guess_media_type(fmt),
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{timeline_export.file_name(fmt)}"'
+            )
+        },
+    )
+
+
+@router.post("/silence/detect")
+async def detect_silence(
+    payload: DirectorSilenceDetectIn, db: AsyncSession = Depends(get_db)
+) -> dict:
+    """静音 / 气口检测：本地 ffmpeg `silencedetect`，**不调用任何模型，零费用**。
+
+    只负责「报出有哪些静音区间」，剪不剪由用户在前端勾选——自动判断会把
+    表演里的停顿也剪掉，而这个决定必须是人做的。
+    """
+    available, _ = await ffmpeg_service.ffmpeg_available()
+    if not available:
+        raise HTTPException(status_code=503, detail="服务器未安装 FFmpeg，无法检测静音")
+    asset = await _get_video_asset(db, payload.asset_id)
+    try:
+        return await ffmpeg_service.detect_silence(
+            storage.abs_path(asset.filename),
+            noise_db=payload.threshold_db,
+            min_seconds=payload.min_seconds,
+        )
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/silence/apply", response_model=AssetOut)
+async def apply_silence_cut(
+    payload: DirectorSilenceApplyIn, db: AsyncSession = Depends(get_db)
+) -> AssetOut:
+    """按勾选的静音区间剪一版新片（产物进资产库，原片不动）。
+
+    产物是**新资产**：用户可能勾错、可能反悔，把原片覆盖掉就没法回头了
+    （与去字幕、合并产物同一条口径）。
+    """
+    available, _ = await ffmpeg_service.ffmpeg_available()
+    if not available:
+        raise HTTPException(status_code=503, detail="服务器未安装 FFmpeg，无法剪静音")
+    asset = await _get_video_asset(db, payload.asset_id)
+    ranges = [(float(r.start), float(r.end)) for r in payload.ranges]
+    if any(end <= start for start, end in ranges):
+        raise HTTPException(status_code=400, detail="每一段静音的结束时间都必须晚于开始时间")
+
+    try:
+        out_path = await ffmpeg_service.cut_silence(
+            storage.abs_path(asset.filename), ranges, padding=payload.padding
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    rel = ffmpeg_service._save_asset_file(out_path, "mp4")
+    meta = await ffmpeg_service.probe(storage.abs_path(rel))
+    used = Path(asset.original_name or "video").stem
+    cut_seconds = sum(end - start for start, end in ranges)
+    row = Asset(
+        kind="video",
+        filename=rel,
+        original_name=f"{used}_去静音.mp4",
+        content_type="video/mp4",
+        size=out_path.stat().st_size,
+        source="clip",
+        width=meta.get("width") or asset.width,
+        height=meta.get("height") or asset.height,
+        duration=int(round(float(meta.get("duration") or 0))) or None,
+        prompt=f"静音剪切：去掉 {len(ranges)} 段、约 {cut_seconds:.1f} 秒",
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    logger.info("静音剪切产物入库：%s（%s 段）", row.original_name, len(ranges))
+    return _asset_out(row)
 
 
 @router.post("/extract", response_model=AssetOut)

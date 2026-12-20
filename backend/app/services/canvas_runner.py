@@ -53,6 +53,7 @@ from app.registry.canvas_nodes import (
 )
 from app.services import (
     animatic,
+    asset_cards,
     asset_sheet,
     digital_human,
     ffmpeg_service,
@@ -661,7 +662,8 @@ async def _inject_asset_refs(
     """角色提及注入：提示词里出现资产名 → 自动挂上该资产的设定图当参考图。
 
     口径（故意保守，宁可少挂也不乱挂）：
-    - 只在同一画布项目内匹配，不同项目的同名角色不串味；
+    - 优先在同一画布项目内匹配，不同项目的同名角色不串味；
+    - **项目里没出过图的名字**回退到资产卡（跨项目设定图），换集时不必重出设定图；
     - 精确子串匹配，不做模糊近义；
     - 按在文本里出现的位置排序（长名优先，避免「小马」抢「小马宝莉」的命中）；
     - 一次最多挂 MAX_MENTION_REFS 张，且不与上游/手动参考重复。
@@ -685,6 +687,13 @@ async def _inject_asset_refs(
     by_name: dict[str, list[Asset]] = {}
     for a in rows.scalars().all():
         by_name.setdefault(a.name, []).append(a)
+
+    # 按名解析的回退路径：项目里没出过图的名字，去资产卡上取跨项目设定图。
+    # **只兜底不抢优先级**——项目里这个角色已经出过图，就还用项目里那张。
+    for name, asset in (
+        await asset_cards.resolve_images(db, project_id, text, set(by_name))
+    ).items():
+        by_name[name] = [asset]
 
     hits = [(text.find(name), name) for name in by_name]
     hits = [h for h in hits if h[0] >= 0]
@@ -1932,6 +1941,206 @@ async def run_shot(
     for task in tasks:
         await runner.start_or_fail(task.kind, task.id)
     return tasks
+
+
+class TimelineNotFound(ValueError):
+    """项目不存在 / 还没有成片：路由层按 404 处理（与「区间里没有镜头」区分开）。"""
+
+
+async def _film_node_of(doc: dict) -> str:
+    """接到逐镜视频节点上的「成片」节点 id；没有就回空串。"""
+    video, _image = _shot_nodes(doc)
+    if video is None:
+        return ""
+    nodes_by_id = {str(n.get("id")): n for n in (doc.get("nodes") or [])}
+    for e in doc.get("edges") or []:
+        if str(e.get("source")) != str(video.get("id")):
+            continue
+        target = nodes_by_id.get(str(e.get("target")))
+        if target is not None and normalize_type(str(target.get("type") or "")) == "film":
+            return str(target.get("id"))
+    return ""
+
+
+async def shot_timeline(
+    db: AsyncSession, project_id: int, film_node_id: str = "", task_id: int = 0
+) -> dict:
+    """成片时间轴：每段在**成片里的区间** → 对应的 shot_id。
+
+    这是「时间轴选段重拍」的映射层：前端在成片上拖一个区间，后端要知道它落在哪一镜。
+    时间轴口径与合并、字幕完全共用 `transitions.clip_spans`——三处各算一次的话，
+    会出现「字幕对得上、重拍选错镜」这种最难查的偏差。
+
+    优先取最近一条**已完成**的成片任务；还没跑完时退到最近一条，让前端至少能看到
+    时间轴，但真正重拍仍需成片已出（片段资产由成片任务参数记录，两者一致）。
+    """
+    project = await db.get(Project, project_id)
+    if project is None:
+        raise TimelineNotFound("项目不存在")
+    doc = json.loads(project.canvas_json) if project.canvas_json else {}
+
+    if task_id:
+        film = await db.get(Task, int(task_id))
+        if film is None or film.canvas_project_id != project_id or film.kind != "film":
+            raise TimelineNotFound("成片任务不存在")
+    else:
+        node_id = film_node_id or await _film_node_of(doc)
+        stmt = select(Task).where(
+            Task.canvas_project_id == project_id, Task.kind == "film"
+        )
+        if node_id:
+            stmt = stmt.where(Task.canvas_node_id == node_id)
+        rows = (
+            await db.execute(stmt.order_by(Task.id.desc()).limit(20))
+        ).scalars().all()
+        film = next((t for t in rows if t.status == "completed"), rows[0] if rows else None)
+        if film is None:
+            raise TimelineNotFound("还没有成片：先运行画布上的「成片」节点")
+
+    params = read_task_params(film)
+    asset_ids: list[int] = []
+    for raw in params.get("asset_ids") or []:
+        try:
+            asset_ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not asset_ids:
+        raise TimelineNotFound("这条成片没有可回溯的片段，重新运行一次成片节点再试")
+
+    arows = await db.execute(select(Asset).where(Asset.id.in_(asset_ids)))
+    assets = {a.id: a for a in arows.scalars().all()}
+    missing = [aid for aid in asset_ids if aid not in assets]
+    if missing:
+        raise TimelineNotFound(
+            f"成片里有 {len(missing)} 段素材已经不在资产库了，时间轴对不上；重新运行成片节点"
+        )
+
+    # 每段视频属于哪一镜：任务参数里的 shot_no 是稳定身份的来源
+    task_ids = {a.task_id for a in assets.values() if a.task_id}
+    shot_no_by_task: dict[int, str] = {}
+    if task_ids:
+        trows = await db.execute(select(Task).where(Task.id.in_(task_ids)))
+        for t in trows.scalars().all():
+            no = str(read_task_params(t).get("shot_no") or "").strip()
+            if no:
+                shot_no_by_task[t.id] = no
+    shot_rows = (
+        await db.execute(select(ProjectShot).where(ProjectShot.project_id == project_id))
+    ).scalars().all()
+    if not shot_rows:
+        # 老项目可能还没打开过工作台：按分镜表补一次号，时间轴才带得上 shot_id
+        parsed = await _parse_canvas_shots(db, project_id, doc)
+        if parsed:
+            await _sync_shots(db, project_id, parsed)
+            shot_rows = (
+                await db.execute(
+                    select(ProjectShot).where(ProjectShot.project_id == project_id)
+                )
+            ).scalars().all()
+    shot_id_by_no = {r.shot_no: r.shot_id for r in shot_rows}
+
+    lens: list[float] = []
+    per_asset_seconds: dict[int, float] = {}
+    for idx, aid in enumerate(asset_ids, 1):
+        if aid in per_asset_seconds:
+            lens.append(per_asset_seconds[aid])
+            continue
+        asset = assets[aid]
+        info = await ffmpeg_service.probe(storage.abs_path(asset.filename))
+        seconds = info.get("duration") or asset.duration
+        if not seconds or float(seconds) <= 0:
+            raise ValueError(
+                f"读不出成片第 {idx} 段的时长，没法把它映射到镜头上。"
+                "确认这段视频能正常播放，或重新运行成片节点"
+            )
+        per_asset_seconds[aid] = float(seconds)
+        lens.append(float(seconds))
+
+    key = transitions.sanitize_key(params.get("transition"))
+    seconds = transitions.sanitize_seconds(params.get("transition_seconds"))
+    spans = transitions.clip_spans(lens, key, seconds)
+
+    items = []
+    for idx, (aid, (start, end)) in enumerate(zip(asset_ids, spans)):
+        asset = assets[aid]
+        no = shot_no_by_task.get(asset.task_id or 0, "")
+        items.append(
+            {
+                "index": idx,
+                "assetId": asset.id,
+                "name": asset.original_name or asset.filename,
+                "shotNo": no,
+                "shotId": shot_id_by_no.get(no, "") if no else "",
+                "start": round(start, 3),
+                "end": round(end, 3),
+            }
+        )
+
+    return {
+        "filmTaskId": film.id,
+        "filmNodeId": str(film.canvas_node_id or ""),
+        "transition": key,
+        "transitionSeconds": seconds,
+        # 成片时长按转场口径算（配了转场会比各段之和短），与 spans 的末端一致
+        "duration": round(transitions.total_seconds(lens, key, seconds), 3),
+        "items": items,
+    }
+
+
+async def remake_range(
+    project_id: int,
+    start: float,
+    end: float,
+    node_id: str = "",
+    film_node_id: str = "",
+    run_id: str = "",
+) -> dict:
+    """按成片时间区间重拍：只给落在区间里的镜头重新排队。
+
+    这是「选中一段重画」的落点：**不重跑整条片子**，也不动其它镜的已选结果——
+    实际派任务复用的仍是 `run_shot`（按镜补跑），不另起一条执行路径。
+    """
+    if float(start) < 0:
+        raise ValueError("开始时间不能为负数")
+    if float(end) <= float(start):
+        raise ValueError("结束时间必须晚于开始时间")
+
+    async with SessionLocal() as db:
+        timeline = await shot_timeline(db, project_id, film_node_id=film_node_id)
+
+    hits = [
+        it
+        for it in timeline["items"]
+        if it["shotNo"] and it["start"] < float(end) and it["end"] > float(start)
+    ]
+    if not hits:
+        raise ValueError(
+            "这个时间区间没有对应的镜头。成片里有些段可能不来自逐镜节点"
+            "（比如手动导入的素材），那些段没法按镜重拍"
+        )
+
+    seen: list[str] = []
+    for it in hits:
+        if it["shotNo"] not in seen:
+            seen.append(it["shotNo"])
+
+    run_id = run_id or new_run_id()
+    tasks: list[Task] = []
+    for shot_no in seen:
+        tasks.extend(await run_shot(project_id, shot_no, node_id=node_id, run_id=run_id))
+
+    shots = [
+        {"shotId": it["shotId"], "no": it["shotNo"], "start": it["start"], "end": it["end"]}
+        for it in hits
+    ]
+    return {
+        "range": {"start": round(float(start), 3), "end": round(float(end), 3)},
+        "filmTaskId": timeline["filmTaskId"],
+        "shots": shots,
+        "runId": run_id,
+        "taskIds": [t.id for t in tasks],
+        "taskCount": len(tasks),
+    }
 
 
 async def list_shots(db: AsyncSession, project_id: int) -> dict:

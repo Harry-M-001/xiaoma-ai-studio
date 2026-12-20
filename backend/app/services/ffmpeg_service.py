@@ -371,6 +371,218 @@ async def extract_frame(src: Path, t: float) -> Path:
     return out
 
 
+# ---------------------------------------------------------------- 静音 / 气口
+
+# 检测与剪切都只碰本地文件，不调用任何模型。长片（十几分钟）留足时间。
+_TIMEOUT_SILENCE = 900
+
+_SILENCE_START_RE = re.compile(r"silence_start:\s*(-?\d+(?:\.\d+)?)")
+_SILENCE_END_RE = re.compile(
+    r"silence_end:\s*(-?\d+(?:\.\d+)?)\s*\|\s*silence_duration:\s*(-?\d+(?:\.\d+)?)"
+)
+
+
+def parse_silencedetect(text: str, duration: float | None = None) -> list[dict]:
+    """解析 `silencedetect` 写到 stderr 的日志，返回 `[{start, end, duration}]`。
+
+    两个必须处理的边角：
+    - **片尾仍是静音**时只有 `silence_start`、没有 `silence_end`。这时用整片时长收尾，
+      否则最后一段气口会漏掉（恰恰是最常见的「结尾留白」）。
+    - 日志里混着别的行（编码信息、`silence_duration` 单独成行），只认上面两个正则。
+    """
+    out: list[dict] = []
+    pending: float | None = None
+    for line in (text or "").splitlines():
+        m_end = _SILENCE_END_RE.search(line)
+        if m_end:
+            end = float(m_end.group(1))
+            start = pending if pending is not None else end - float(m_end.group(2))
+            pending = None
+            start = max(0.0, start)
+            end = max(start, end)
+            if end - start > 0.001:
+                out.append(
+                    {"start": round(start, 3), "end": round(end, 3),
+                     "duration": round(end - start, 3)}
+                )
+            continue
+        m_start = _SILENCE_START_RE.search(line)
+        if m_start:
+            pending = max(0.0, float(m_start.group(1)))
+    if pending is not None and duration and float(duration) > pending:
+        end = float(duration)
+        out.append(
+            {"start": round(pending, 3), "end": round(end, 3),
+             "duration": round(end - pending, 3)}
+        )
+    return out
+
+
+async def detect_silence(
+    src: Path, *, noise_db: float = -30.0, min_seconds: float = 0.5
+) -> dict:
+    """本地检测静音区间（`silencedetect`），**零模型费用**。
+
+    参数两边都夹住而不是报错：阈值低于 -80dB 基本测不到东西、高于 -5dB 会把
+    正常说话也判成静音；最短时长同理（低于 0.1 秒全是噪声，超过 10 秒会把气口漏掉）。
+    """
+    ffmpeg, _ = await _resolve_binaries()
+    if not ffmpeg:
+        raise RuntimeError("未找到可用的 ffmpeg，检测不了静音")
+    info = await probe(src)
+    duration = info.get("duration")
+    threshold = max(-80.0, min(-5.0, float(noise_db)))
+    min_len = max(0.1, min(10.0, float(min_seconds)))
+
+    cmd = [
+        ffmpeg, "-hide_banner", "-nostats",
+        "-i", str(src),
+        "-vn",
+        "-af", f"silencedetect=noise={threshold:g}dB:d={min_len:g}",
+        "-f", "null", "-",
+    ]
+    # 这里不能用 `_run`：它在成功时把 stderr 丢了，而检测结果全在 stderr 里
+    async with _ffmpeg_gate():
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError:
+            raise RuntimeError("系统未安装 ffmpeg，检测不了静音") from None
+        try:
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=_TIMEOUT_SILENCE)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.communicate()
+            raise RuntimeError("静音检测超时，已终止。片子太长可以先用导演台截短再试") from None
+
+    text = (stderr or b"").decode("utf-8", "replace")
+    if proc.returncode != 0:
+        tail = text[-400:].strip()
+        raise RuntimeError(f"检测静音失败：{tail or f'退出码 {proc.returncode}'}")
+
+    silences = parse_silencedetect(text, duration)
+    return {
+        "duration": round(float(duration), 3) if duration else None,
+        "thresholdDb": threshold,
+        "minSeconds": min_len,
+        "silences": silences,
+        "silenceSeconds": round(sum(s["duration"] for s in silences), 3),
+    }
+
+
+def keep_segments(
+    duration: float, ranges: list[tuple[float, float]], padding: float = 0.05
+) -> list[tuple[float, float]]:
+    """把「要剪掉的区间」翻成「要留下的区间」。
+
+    三个细节都影响听感：
+    - 两端各留 `padding`：检测按能量阈值判静音，卡得太死会切掉字头的气声；
+    - 区间先排序再合并：用户可能把相邻两段都勾上，重叠部分只剪一次；
+    - 长度小于 0.03 秒的碎片直接丢：concat 一堆一两帧的碎片只会让画面抖。
+    """
+    total = float(duration or 0)
+    if total <= 0:
+        return []
+    pad = max(0.0, float(padding or 0))
+
+    cleaned: list[list[float]] = []
+    for raw_start, raw_end in ranges or []:
+        try:
+            start = max(0.0, float(raw_start))
+            end = min(total, float(raw_end))
+        except (TypeError, ValueError):
+            continue
+        start += pad
+        end -= pad
+        if end - start > 0.01:
+            cleaned.append([start, end])
+    cleaned.sort(key=lambda x: x[0])
+
+    merged: list[list[float]] = []
+    for start, end in cleaned:
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+
+    keeps: list[tuple[float, float]] = []
+    cursor = 0.0
+    for start, end in merged:
+        if start - cursor > 0.03:
+            keeps.append((round(cursor, 3), round(start, 3)))
+        cursor = max(cursor, end)
+    if total - cursor > 0.03:
+        keeps.append((round(cursor, 3), round(total, 3)))
+    return keeps
+
+
+async def cut_silence(
+    src: Path, ranges: list[tuple[float, float]], *, padding: float = 0.05
+) -> Path:
+    """按给定区间剪掉静音，返回新文件路径。
+
+    只用一条 `trim` / `atrim` + `concat` 的滤镜图：分段截取再拼接要落一堆临时文件，
+    而这里本来就是一次重编码，一条链更短、也不会在 storage 里留下中间产物。
+    没有音轨的素材只接画面（`concat=a=0`），不硬凑一条空音轨。
+    """
+    ffmpeg, _ = await _resolve_binaries()
+    if not ffmpeg:
+        raise RuntimeError("未找到可用的 ffmpeg，剪不了静音")
+
+    info = await probe(src)
+    duration = info.get("duration")
+    if not duration or float(duration) <= 0:
+        raise ValueError("读不出这段视频的时长，没法算保留区间。确认它能正常播放再试")
+
+    keeps = keep_segments(float(duration), ranges, padding)
+    if not keeps:
+        raise ValueError("这些区间会把整条片子剪光，调整勾选的静音段再试")
+
+    has_audio = bool(info.get("has_audio"))
+    chains: list[str] = []
+    for i, (start, end) in enumerate(keeps):
+        chains.append(
+            f"[0:v]trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS[v{i}]"
+        )
+        if has_audio:
+            chains.append(
+                f"[0:a]atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+    n = len(keeps)
+    if has_audio:
+        joined = "".join(f"[v{i}][a{i}]" for i in range(n))
+        chains.append(f"{joined}concat=n={n}:v=1:a=1[vout][aout]")
+    else:
+        joined = "".join(f"[v{i}]" for i in range(n))
+        chains.append(f"{joined}concat=n={n}:v=1:a=0[vout]")
+
+    out = _out_path("mp4")
+    cmd = [
+        ffmpeg, "-y", "-i", str(src),
+        "-filter_complex", ";".join(chains),
+        "-map", "[vout]",
+    ]
+    if has_audio:
+        cmd += ["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]
+    cmd += [
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        str(out),
+    ]
+    ok, err = await _run(cmd, _TIMEOUT_MERGE)
+    if not ok or not out.exists() or out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        raise RuntimeError(f"剪静音失败：{err}")
+    logger.info(
+        "静音剪切完成：去掉 %s 段，保留 %s 段（原 %s 秒）",
+        len(ranges), n, round(float(duration), 2),
+    )
+    return out
+
+
 # ---------------------------------------------------------------- 转场与音效
 
 _TIMEOUT_SFX = 120

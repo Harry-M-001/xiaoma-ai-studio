@@ -73,6 +73,17 @@ class ShotRunIn(BaseModel):
     node_id: str | None = None
 
 
+class TimelineRemakeIn(BaseModel):
+    """成片时间区间重拍：start / end 是在**成片**里的秒数。"""
+
+    start: float
+    end: float
+    # 不传 = 自动挑「逐镜视频 → 分镜图」里第一个能逐镜出片的节点
+    node_id: str | None = None
+    # 指定成片节点（多成片节点时用）；不传则找接在逐镜视频后面的那个
+    film_node_id: str = ""
+
+
 class ShotPickIn(BaseModel):
     """这一镜用哪条视频；`asset_id=None` = 取消选择。"""
 
@@ -369,6 +380,51 @@ async def run_shot(
         "taskIds": [t.id for t in tasks],
         "taskCount": len(tasks),
     }
+
+
+@router.get("/{project_id}/timeline")
+async def get_shot_timeline(
+    project_id: int,
+    film_node_id: str = "",
+    task_id: int = 0,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """成片时间轴：每段在成片里的区间、对应的镜号与 shot_id。
+
+    前端把这条时间轴画在成片下面，用户拖一段就知道自己选的是哪几镜；
+    「时间轴选段重拍」也用它来做映射。
+    """
+    try:
+        return await canvas_runner.shot_timeline(
+            db, project_id, film_node_id=film_node_id, task_id=task_id
+        )
+    except canvas_runner.TimelineNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/{project_id}/timeline/remake")
+async def remake_timeline_range(
+    project_id: int, payload: TimelineRemakeIn
+) -> dict:
+    """选中成片里的一段，只重拍落在这段里的镜头。
+
+    复用按镜补跑（`canvas_runner.run_shot`）：其余镜头不重做、已选结果不动，
+    也不会重跑整条片子。
+    """
+    try:
+        return await canvas_runner.remake_range(
+            project_id,
+            payload.start,
+            payload.end,
+            node_id=(payload.node_id or ""),
+            film_node_id=payload.film_node_id,
+        )
+    except canvas_runner.TimelineNotFound as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.patch("/{project_id}/shots/{shot_id}/pick")

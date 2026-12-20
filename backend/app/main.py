@@ -30,6 +30,7 @@ from app.routers import (
     admin,
     agent,
     audio,
+    asset_cards,
     canvas,
     chat,
     comfy,
@@ -126,6 +127,7 @@ app.include_router(meta.router)
 app.include_router(providers.router)
 app.include_router(chat.router)
 app.include_router(generation.router)
+app.include_router(asset_cards.router)
 app.include_router(audio.router)
 app.include_router(director.router)
 app.include_router(subtitles.router)

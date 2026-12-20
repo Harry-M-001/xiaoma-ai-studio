@@ -112,6 +112,47 @@ class Asset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), index=True)
 
 
+class AssetCard(Base):
+    """资产卡：跨项目复用的角色 / 场景 / 道具设定。
+
+    资产库里的 `Asset` 是「一张图」；资产卡是「一个设定」——它把名字、类型、
+    英文视觉描述、设定图与音色绑在一起，而且**不属于某一个项目**（`project_id`
+    为空 = 全局卡）。换一集时新画布提到同一个名字，按名解析会回退到这里取设定图，
+    不必重新生成一张；「锁版本」之后卡片指向的设定图不允许被换掉，下游拿到的
+    永远是同一张脸。
+
+    `version` 是卡片的版本号：内容每改一次 +1。锁版本锁的就是「这一版」，
+    与配置域的乐观锁是同一个字段口径（见 `registry/schema_registry.py`）。
+    """
+
+    __tablename__ = "asset_cards"
+    __table_args__ = (
+        UniqueConstraint("project_id", "name", name="uq_asset_cards_project_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    # 资产名（如「暮光闪闪」）：按名解析靠它，与 Asset.name 同一套叫法
+    name: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    # 角色 / 场景 / 道具（归一规则见 services/asset_sheet.normalize_category）
+    category: Mapped[str] = mapped_column(String(20), nullable=False, default="")
+    # 英文视觉描述：需要重出设定图时用它，保证跨集形象一致
+    visual: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    # 归属项目；空 = 全局卡，任意项目都能复用
+    project_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    # 设定图（资产库里的图片）
+    image_asset_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 绑定的音色：一条音频资产 + 展示名
+    voice_asset_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    voice_name: Mapped[str] = mapped_column(String(120), nullable=False, default="")
+    # 锁版本：锁定后不允许换设定图（要换先解锁），下游始终拿到同一张
+    locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), onupdate=func.now()
+    )
+
+
 # ============================================================
 # 配置域：以下表由「schema 注册制」统一管理，
 # 新增一行 = 新增一个可配置项，核心框架零改动。
