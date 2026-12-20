@@ -21,6 +21,7 @@ const K = {
   chainLevel: "xm_canvas_chain_level",
   thumb: "xm_canvas_thumb",
   setupDismissed: "xm_setup_dismissed",
+  mobileDesktop: "xm_mobile_desktop",
   draftPrompt: "xm_draft_prompt",
   draftFirstFrame: "xm_draft_first_frame",
   draftDirectorClips: "xm_draft_director_clips",
@@ -158,6 +159,15 @@ export const prefs = {
   setupDismissed: {
     get: () => readRaw(K.setupDismissed) ?? "", // 只是个比较用的签名串，没有可校验的形状
     set: (signature: string) => writeRaw(K.setupDismissed, signature),
+  },
+
+  /**
+   * 手机上主动点了「桌面版」：记住这次选择，刷新后别再把人拽回轻模式。
+   * 只影响「自动进入」这一条路，侧栏的「手机轻量版」随时能再打开它。
+   */
+  mobileDesktop: {
+    get: () => read(K.mobileDesktop, FLAG("1", "0")) ?? false,
+    set: (v: boolean) => writeRaw(K.mobileDesktop, v ? "1" : "0"),
   },
 
   /**

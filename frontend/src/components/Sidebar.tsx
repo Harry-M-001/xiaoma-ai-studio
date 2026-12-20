@@ -8,6 +8,7 @@ import {
   Moon,
   MoreHorizontal,
   Plus,
+  Smartphone,
   Sun,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -378,6 +379,18 @@ export default function Sidebar({
               );
             })}
             {settingItems.length > 0 && <div className="sidebar-more-sep" />}
+            {/* 手机轻模式不在导航表里：它是同一个前端的另一种排布，不是后端模块 */}
+            <button
+              className="sidebar-more-item"
+              role="menuitem"
+              onClick={() => {
+                onNavigate("mobile");
+                setMoreOpen(false);
+              }}
+            >
+              <Smartphone />
+              <span>手机轻量版</span>
+            </button>
             <button
               className="sidebar-more-item"
               role="menuitem"

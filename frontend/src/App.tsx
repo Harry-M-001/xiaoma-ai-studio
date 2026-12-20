@@ -25,6 +25,7 @@ const AgentPage = lazy(() => import("./pages/AgentPage"));
 const CanvasPage = lazy(() => import("./pages/CanvasPage"));
 const ProvidersPage = lazy(() => import("./pages/ProvidersPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const MobilePage = lazy(() => import("./pages/MobilePage"));
 
 type Theme = "light" | "dark";
 
@@ -59,7 +60,7 @@ const DEFAULT_NAV: NavMeta[] = [
 ];
 
 /** 前端已实现的页面路由；导航里出现的其它 route 视为「未安装模块」 */
-const KNOWN_ROUTES = new Set(["home", "projects", "canvas", "chat", "image", "video", "speech", "assets", "prompts", "tasks", "director", "agent", "providers", "engines", "settings"]);
+const KNOWN_ROUTES = new Set(["home", "projects", "canvas", "chat", "image", "video", "speech", "assets", "prompts", "tasks", "director", "agent", "providers", "engines", "settings", "mobile"]);
 
 /** route → modules.* 开关键，用于按配置关闭模块 */
 const MODULE_KEYS: Record<string, string> = {
@@ -92,9 +93,25 @@ function getInitialTheme(): Theme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+/** `/m` 是手机轻模式的固定入口：可被 PWA 直接打开，也可手动敲地址。 */
+function isMobilePath(): boolean {
+  return window.location.pathname.replace(/\/+$/, "") === "/m";
+}
+
+/**
+ * 窄屏首次打开自动进轻模式。
+ *
+ * 只在「没主动点过桌面版」时生效——手机上收片/审片比拖画布现实得多，
+ * 但用户一旦选了桌面版，就必须尊重这个选择（它记在 prefs 里）。
+ */
+function prefersMobileEntry(): boolean {
+  if (prefs.mobileDesktop.get()) return false;
+  return window.matchMedia("(max-width: 720px)").matches;
+}
+
 function Shell() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
-  const [route, setRoute] = useState<RouteKey>("home");
+  const [route, setRoute] = useState<RouteKey>(() => (isMobilePath() ? "mobile" : "home"));
   const [collapsed, setCollapsed] = useState(() => prefs.sidebarCollapsed.get() ?? false);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [config, setConfig] = useState<ConfigMap>(DEFAULT_CONFIG);
@@ -185,8 +202,15 @@ function Shell() {
   useEffect(() => {
     if (nav.length === 0) return;
     const first = nav.find((item) => item.group === "main") ?? nav[0];
-    setRoute((prev) => (nav.some((item) => item.route === prev) ? prev : first.route));
+    // mobile 不在导航表里：它是一条独立轻模式，别被「回落默认页」顶掉
+    setRoute((prev) => (prev === "mobile" || nav.some((item) => item.route === prev) ? prev : first.route));
   }, [nav]);
+
+  // 窄屏首次打开直接进轻模式（用户点过「桌面版」就不再自动进入）
+  useEffect(() => {
+    if (!authed) return;
+    if (prefersMobileEntry()) setRoute("mobile");
+  }, [authed]);
 
   if (!info) {
     return (
@@ -198,6 +222,23 @@ function Shell() {
 
   if (info.auth_required && !authed) {
     return <LoginGate onSuccess={() => setAuthed(true)} />;
+  }
+
+  // 手机轻模式是独立的整屏布局：不套桌面侧栏，也不把画布搬进来
+  if (route === "mobile") {
+    return (
+      <Suspense fallback={<div className="loading-page"><span className="spinner lg" /></div>}>
+        <MobilePage
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
+          onExit={() => {
+            prefs.mobileDesktop.set(true);
+            if (isMobilePath()) window.history.replaceState({}, "", "/");
+            setRoute("home");
+          }}
+        />
+      </Suspense>
+    );
   }
 
   const brandName = cfgString(config, "app.name", "小马AI工坊");
