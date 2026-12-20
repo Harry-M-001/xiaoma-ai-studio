@@ -1,0 +1,540 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LibTV 竞品调研（2026-12）· 对小马AI工坊的可借鉴项</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --card:#ffffff; --ink:#16181d; --ink2:#4b5160; --ink3:#6f7686;
+    --line:#e3e6ef; --line2:#eef0f6;
+    --brand:#5b4bdb; --brand-soft:#eeecff;
+    --ok:#0f7a52; --ok-soft:#e6f6ef;
+    --warn:#9a5b00; --warn-soft:#fff4e2;
+    --no:#9b1c2c; --no-soft:#fdecee;
+    --code:#f2f3f8;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased}
+  .wrap{max-width:1080px;margin:0 auto;padding:40px 24px 80px}
+  header.hero{background:linear-gradient(135deg,#211d3d,#3b2f86 55%,#5b4bdb);color:#fff;
+    border-radius:20px;padding:34px 34px 28px;box-shadow:0 18px 40px -24px rgba(60,45,150,.65)}
+  header.hero .kicker{font-size:12.5px;letter-spacing:.14em;text-transform:uppercase;opacity:.72}
+  header.hero h1{margin:10px 0 8px;font-size:30px;line-height:1.3;letter-spacing:-.01em}
+  header.hero p{margin:0;color:#dfdcff;font-size:14.5px}
+  header.hero .meta{margin-top:18px;display:flex;flex-wrap:wrap;gap:8px}
+  header.hero .meta span{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);
+    padding:4px 10px;border-radius:999px;font-size:12.5px}
+  h2{font-size:21px;margin:44px 0 6px;letter-spacing:-.01em}
+  h2 .num{color:var(--brand);font-weight:700;margin-right:8px}
+  h3{font-size:16.5px;margin:26px 0 8px}
+  h4{font-size:14.5px;margin:18px 0 6px;color:var(--ink2)}
+  p{margin:8px 0}
+  .lede{color:var(--ink2);margin:2px 0 14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:20px 22px;margin:14px 0;box-shadow:0 1px 2px rgba(20,24,40,.03)}
+  .card.tight{padding:16px 18px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  @media(max-width:820px){.grid2{grid-template-columns:1fr}}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13.8px}
+  thead th{background:#f0f1f8;text-align:left;font-weight:600;color:#2c2f3a;
+    padding:10px 12px;border-bottom:1px solid var(--line);white-space:nowrap}
+  tbody td{padding:10px 12px;border-bottom:1px solid var(--line2);vertical-align:top}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:nth-child(even){background:#fbfbfe}
+  .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:#fff}
+  code{background:var(--code);padding:1.5px 5px;border-radius:5px;font-size:12.6px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  a{color:var(--brand);text-decoration:none;border-bottom:1px solid rgba(91,75,219,.28)}
+  a:hover{border-bottom-color:var(--brand)}
+  .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;
+    border:1px solid transparent;white-space:nowrap}
+  .t-do{background:var(--ok-soft);color:var(--ok);border-color:#c7e8d8}
+  .t-later{background:var(--warn-soft);color:var(--warn);border-color:#f2dcb6}
+  .t-no{background:var(--no-soft);color:var(--no);border-color:#f6cdd3}
+  .t-official{background:#eaf2ff;color:#1b4fa8;border-color:#cfe0fb}
+  .t-media{background:#f3eefe;color:#5a3fb0;border-color:#e0d6fb}
+  .t-tbd{background:#f1f2f5;color:#5f6472;border-color:#e0e2e9}
+  .t-strong{background:#e6f6ef;color:#0f7a52;border-color:#c7e8d8}
+  .t-weak{background:#fdecee;color:#9b1c2c;border-color:#f6cdd3}
+  .tie{font-size:13.4px;color:var(--ink2)}
+  .kv{display:grid;grid-template-columns:120px 1fr;gap:6px 14px;font-size:13.8px}
+  .kv dt{color:var(--ink3)}
+  .kv dd{margin:0}
+  ul,ol{margin:8px 0 8px 20px;padding:0}
+  li{margin:5px 0}
+  .quote{border-left:3px solid var(--brand);background:var(--brand-soft);
+    padding:10px 14px;border-radius:0 10px 10px 0;font-size:13.8px;color:#37306b}
+  .note{font-size:12.8px;color:var(--ink3)}
+  .rec{background:#fff;border:1px solid var(--line);border-left:4px solid var(--brand);
+    border-radius:12px;padding:16px 18px;margin:14px 0}
+  .rec.later{border-left-color:#d79a2b}
+  .rec.no{border-left-color:#c2404f}
+  .rec h4{margin:0 0 4px;font-size:15.5px;color:var(--ink)}
+  .rec .row{display:grid;grid-template-columns:58px 1fr;gap:6px 12px;font-size:13.8px;margin-top:8px}
+  .rec .row b{color:var(--ink3);font-weight:500}
+  .pill-row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .mini{font-size:12.6px;color:var(--ink3)}
+  hr{border:none;border-top:1px solid var(--line);margin:34px 0}
+  .toc{columns:2;column-gap:28px;font-size:13.8px}
+  @media(max-width:720px){.toc{columns:1}}
+  .toc a{display:block;padding:3px 0;border:none}
+  .toc a:hover{color:var(--ink)}
+  .hl{background:linear-gradient(transparent 62%, #ffe9a8 62%);font-weight:600}
+  footer{margin-top:48px;padding-top:18px;border-top:1px solid var(--line);color:var(--ink3);font-size:12.6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="kicker">Competitive Research · 竞品调研</div>
+  <h1>LibTV 三端拆解，与小马AI工坊的可借鉴项</h1>
+  <p>网页端 / 桌面端 / 移动端的定位差异、功能清单、和小马现有页面逐项对比，以及按「先做 / 后做 / 不做」排序的建议。</p>
+  <div class="meta">
+    <span>调研日期 2026-12-20</span>
+    <span>对标产品 LibTV（liblib.tv / libtv.com）</span>
+    <span>我方版本 v2.3.0（2026-12-07）</span>
+    <span>只做调研，未改代码</span>
+  </div>
+</header>
+
+<div class="card tight">
+  <div class="toc">
+    <a href="#s1">一、结论摘要（先看这 8 条）</a>
+    <a href="#s2">二、资料来源与可信度</a>
+    <a href="#s3">三、三端定位与差异</a>
+    <a href="#s4">四、功能与交互拆解</a>
+    <a href="#s5">五、与小马逐项对比</a>
+    <a href="#s6">六、建议：先做</a>
+    <a href="#s7">七、建议：后做</a>
+    <a href="#s8">八、建议：不做，以及为什么</a>
+    <a href="#s9">九、待核实清单</a>
+    <a href="#s10">十、来源清单</a>
+  </div>
+</div>
+
+<h2 id="s1"><span class="num">01</span>结论摘要</h2>
+<p class="lede">一句话：LibTV 真正领先的不是「模型更多」，而是<span class="hl">把专业交付链路上的三个断点补上了</span>——素材不必上传、成片能交工程文件、手机能接管「跑素材 / 审片」。这三件事我们都没做。</p>
+
+<div class="card">
+  <ol>
+    <li><b>三端是三种用户，不是一个产品的三个壳。</b>网页端＝入门与轻量抽卡；桌面端（12-03 发布，1.1.15）＝重度专业团队的生产工具，卖点是<b>本地/ NAS 素材直连、Computer Use 调本机软件、本地部署 MiniMax H3、导出可编辑工程</b>；移动端（12-01 发布，1.2.x 已到 1.2.4 / 12-19）＝C 端轻创作，卖点是<b>对话创作 + 热门模板一键跟拍 + 创作精选社区</b>。</li>
+    <li><b>移动端没有硬搬整块画布，而是把画布当第二入口。</b>官方 App 商店文案与 Slogan 都是「无限画布装进口袋」，但实测反馈是画布移植存在「两边都不讨好」：普通用户看不懂风格/配色/构图，专业用户嫌来回切面板麻烦。真正的差异化在「手机跑素材、电脑精修」的接力，而不是手机剪片。</li>
+    <li><b>桌面端最值得我们抄的一条是「素材直连」，不是 Computer Use。</b>本地文件夹/NAS 挂进资产库、改动实时同步、生成结果自动写回本地盘——这直接消灭了「上传—下载—再上传」的体力活。我们的资产是<b>上传即落库</b>（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/storage.py#L77-L87">storage.py</a> 的 <code>save_bytes</code>），几百张分镜图只能一张张传。</li>
+    <li><b>「元素替换 / 一键复刻」是模板层，不是模型能力。</b>v1.5.1（11-13）上线「元素替换-一键复刻爆款」：沿用原视频的动作与镜头，替换角色/场景/元素。我们已有 <code>omni_ref</code>（全能参考，含参考视频/音频，见 <a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/registry/canvas_nodes.py#L24-L28">canvas_nodes.py#L24-L28</a>）和 36 个提示词模板，缺的是「把参考视频＋槽位存成一个可套用的东西」。</li>
+    <li><b>剪辑侧我们输在交付，不在剪辑。</b>我们导演台能截取、转场、烧字幕、去字幕、补帧、超分（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/DirectorPage.tsx">DirectorPage.tsx</a>），产出是 MP4；LibTV 桌面端能导出<b>保留完整时间线与素材的工程文件</b>，直接进达芬奇 / PR。这是「能不能进真实后期流程」的分水岭。</li>
+    <li><b>反过来说，我们有三件事比它更硬：</b>① 资产链「提到名字就自动挂参考图」，它要靠资产卡片显式锚定；② 分镜体检（35 种规范运镜词表、零成本、只告警不阻断），没看到它对应功能；③ 全本机引擎（Kokoro 配音、ZipVoice 克隆、RIFE 补帧、Real-ESRGAN 超分）＋ BYOK 直连，没有积分与中转。</li>
+    <li><b>它的价格与算力叙事对我们不适用。</b>积分、会员阶梯、B 端「抓马剧场」分成、32 亿美元估值这些是平台生意的逻辑；小马是 BYOK 单机自托管 + 非商业许可，跟进计费体系没有意义，也不该做。</li>
+    <li><b>取舍建议（详见第六~八节）：</b>先做 5 件——资产卡可跨项目复用、导出可编辑工程、时间轴选段重拍、静音气口自动剪、移动端收片轻模式；后做 6 件——模板复刻层、本地素材目录直连、风格卡拆维度、视频同镜多模型对比、参考视频拉片、大画布降级；明确不做 5 件——Computer Use 驱动专业软件、内置部署本地视频大模型、云端社区/积分、图像高级编辑三件套、5000 节点性能军备。</li>
+  </ol>
+</div>
+
+<h2 id="s2"><span class="num">02</span>资料来源与可信度</h2>
+<p class="lede">本报告只采信官网、官方更新记录、应用商店页与可验证的公开报道；产品宣传口径与第三方实测分开标注。</p>
+
+<div class="scroll">
+<table>
+  <thead><tr><th>来源</th><th>类型</th><th>时间</th><th>本报告用它证明什么</th></tr></thead>
+  <tbody>
+    <tr><td><a href="https://www.libtv.com/">libtv.com 首页</a>（= liblib.tv）</td><td><span class="tag t-official">官方</span></td><td>抓取 2026-12-20</td><td>模型清单（Kling 4.5 Preview / Seedance 2.6 / HappyWan / PixVerse V7 / MAGI-2 / Seedaudio 1.5）、50+ 模型、100+ AI 导演 Skill、20+ 独家功能、剪辑器 12 积分/秒、社区作品</td></tr>
+    <tr><td><a href="https://www.liblib.tv/feature-updates">官方版本更新记录</a></td><td><span class="tag t-official">官方</span></td><td>v1.0 09-11 / v1.5 09-20 / v1.5.1 11-13</td><td>更新节奏与逐条功能（智能剪辑、片段重拍、逐帧拉片、AutoLink、角色造型室、3D-BOX、元素替换等）</td></tr>
+    <tr><td><a href="https://www.libtv.com/desktop">桌面端官方页</a></td><td><span class="tag t-official">官方</span></td><td>抓取 2026-12-20</td><td>桌面端五大能力：灵感搜索 / 素材直连 / 软件调用 / 本地模型 / 智能剪辑；macOS 安装包路径含版本 <code>1.1.15</code></td></tr>
+    <tr><td><a href="https://app.mi.com/details?id=com.liblib.libtv">小米应用商店</a></td><td><span class="tag t-official">官方商店</span></td><td>更新 2026-12-16，v1.2.3</td><td>移动端 5 条核心功能文案、包名 <code>com.liblib.libtv</code>、111.76 MB、权限（通知/麦克风/相册）</td></tr>
+    <tr><td><a href="https://sj.qq.com/appdetail/com.liblib.libtv">应用宝</a></td><td><span class="tag t-official">官方商店</span></td><td>2026-12-19，v1.2.4</td><td>移动端版本节奏（4 天内两版）</td></tr>
+    <tr><td><a href="https://36kr.com/p/4097702802670856">36氪 / 光锥智能</a></td><td><span class="tag t-media">第三方实测</span></td><td>2026-12-04</td><td>12-01 移动端、12-03 桌面端；400 积分新人礼；29.9 元 700 积分档；桌面端批量上传/批量队列渲染/一键打包导出/AI 剪辑进剪映；移动端画布「水土不服」的用户吐槽</td></tr>
+    <tr><td>极客公园（头条转载）</td><td><span class="tag t-media">第三方实测</span></td><td>2026-12 上旬</td><td>App 两种创作方式（对话创作 / 无限画布）、模板替换素材、语音对话、多端接力体验</td></tr>
+    <tr><td><a href="https://www.aihub.cn/tools/libtv-desktop/">AIHub</a></td><td><span class="tag t-media">第三方整理</span></td><td>2026-12-04</td><td>桌面端 vs 网页端能力对照表（本地素材、NAS、Computer Use、本地模型、工程导出、积分三端通用）</td></tr>
+    <tr><td><a href="https://www.houdao.com/d/34734-LibTV-zhuo-mian-duan-fa-bu-zhi-chi-ben-di-su-cai-fei-shu-xie-zuo-he-Computer-Use">Houdao</a></td><td><span class="tag t-media">第三方整理</span></td><td>2026-12-05</td><td>5000 节点、飞书联动、本地部署仅 Windows 且要求高、MAGI-2 30s/1080P 约 360 积分（<b>产品介绍口径，无独立验证</b>）</td></tr>
+    <tr><td>人人都是产品经理（Simonlin）</td><td><span class="tag t-media">第三方实测</span></td><td>2026-12 上旬</td><td>本地硬盘/NAS 直连无上传进度条、生成结果自动回写；Computer Use 调 Blender 出白模预演、调飞书 CLI 建多维表格；智能剪辑 + 工程文件进达芬奇/PR；本地 H3 门槛（≥16G 显存 / ≥32G 内存）</td></tr>
+    <tr><td><a href="http://m.toutiao.com/group/7720874002427773480/">新浪科技</a></td><td><span class="tag t-media">官方活动报道</span></td><td>2026-12-19</td><td>12-18 火山引擎大会：Seedance 2.6 上线；<b>Remote Control 跨端</b>前瞻（手机说故事，桌面接手出片）；抓马剧场计划（IP + 算力 + 发行分账）</td></tr>
+    <tr><td>钛媒体 Skill Hub 测评</td><td><span class="tag t-media">第三方实测</span></td><td>2026-11/12</td><td>100+ Skill 封装短剧/广告/MV；5 分钟音画同步与多语言字幕</td></tr>
+  </tbody>
+</table>
+</div>
+<p class="note">标注为「待核实」的条目集中在第九节。凡是只有产品介绍、没有第三方复现的数字（例如 5000 节点流畅、MAGI-2 积分消耗、抽卡成功率 90%），本报告一律加注，不当作事实使用。</p>
+
+<h2 id="s3"><span class="num">03</span>三端定位与差异</h2>
+
+<h3>3.1 一张表看清定位</h3>
+<div class="scroll">
+<table>
+  <thead><tr><th>维度</th><th>网页端</th><th>桌面端（2026-12-03）</th><th>移动端（2026-12-01）</th></tr></thead>
+  <tbody>
+    <tr><td>目标用户</td><td>所有人；首次接触、轻量抽卡</td><td>每天要交成片的专业团队、短剧/漫剧/广告工作室</td><td>C 端大众、社媒二创、通勤场景</td></tr>
+    <tr><td>一句话定位</td><td>「打开就能试」的 AI 视频工作站</td><td>「把整台电脑变成 AIGC 工作台」</td><td>「无限画布，装进口袋」</td></tr>
+    <tr><td>核心入口</td><td>无限画布 + Agent 对话 + 创作精选</td><td>与网页端一致（节点连线、生成、剪辑配音「原样搬上桌面」）</td><td>对话创作（主）+ 无限画布（次）+ 模板一键跟拍</td></tr>
+    <tr><td>相比网页端新增</td><td>—</td><td>本地/NAS 素材直连 · Computer Use 调本机专业软件 · 一键部署本地 MiniMax H3 · 智能剪辑（字幕/去水词/工程导出） · 灵感搜索（影视参考库） · 大画布性能优化</td><td>语音输入 · 模板「做同款」 · 创作精选（可看幕后画布） · 多端实时同步接力</td></tr>
+    <tr><td>明确弱于其它端</td><td>大工程掉帧；批量素材要一张张上传</td><td>仅 Windows 的本地模型能力；安装体积与硬件门槛</td><td>复杂工作流不适合；风格/配色/构图面板在小屏上难用（媒体实测）</td></tr>
+    <tr><td>账号与计费</td><td colspan="3">同一账号、同一份积分，三端通用（官方桌面端页 + AIHub 一致表述）；移动端另有一套更低的会员阶梯（29.9 元起，见 36氪）</td></tr>
+    <tr><td>版本节奏</td><td>v1.0 09-11 → v1.5 09-20 → v1.5.1 11-13</td><td>1.1.15（12 月中），官方称打磨约 4 个月</td><td>1.2.3（12-16）→ 1.2.4（12-19）</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>3.2 桌面端到底加了什么（按「对我们有没有用」排序）</h3>
+<div class="scroll">
+<table>
+  <thead><tr><th>新增能力</th><th>交互怎么做</th><th>用户收益</th><th>对我们的参考价值</th></tr></thead>
+  <tbody>
+    <tr><td><b>本地 / NAS 素材直连</b></td><td>资产库底部「本地资产」→ 选一个本地文件夹或 NAS 盘 → 素材立刻出现在侧栏，拖进画布即可用；生成产物自动写回该目录；跨项目可复用同一套目录</td><td>百 GB 素材免上传；不占系统盘；团队同源</td><td><span class="tag t-strong">高</span> 直击我们「上传即落库」的痛点，但涉及存储与安全边界，建议后做</td></tr>
+    <tr><td><b>智能剪辑 + 工程导出</b></td><td>画布片段拉进剪辑页 → AI 自动加字幕、去水词 → 一键导出保留时间线与素材的工程文件，进达芬奇/PR 精修</td><td>不用对着压死的 MP4 重切轨道</td><td><span class="tag t-strong">高</span> 我们时间线数据已齐，只差序列化，建议先做</td></tr>
+    <tr><td><b>灵感搜索</b></td><td>一句话描述风格/构图/运镜 → 从专业影视资料库检索参考</td><td>写不出镜头语言时先找参照</td><td><span class="tag t-later">中</span> 我们已有 35 词运镜词表，可先做「词表 + 参考帧」的本地版</td></tr>
+    <tr><td><b>Computer Use 调本机软件</b></td><td>授权后 Agent 后台操作 Blender / AE / 达芬奇，读飞书文档与群聊改稿</td><td>打通三维预演与后期</td><td><span class="tag t-no">低</span> 与我们的用户群（个人/小团队、BYOK）不匹配，维护成本极高</td></tr>
+    <tr><td><b>本地模型部署</b></td><td>插件页一键部署 MiniMax H3，本机 GPU 生成，不耗积分；仅 Windows，需 ≥16G 显存 / ≥32G 内存</td><td>批量抽卡零算力成本</td><td><span class="tag t-later">中</span> 我们已有本机引擎框架与 ComfyUI 通道，不必自建视频模型分发</td></tr>
+    <tr><td><b>大画布性能</b></td><td>官方称 5000 节点仍流畅（产品介绍口径）</td><td>整部剧摊在一张画布上比对</td><td><span class="tag t-later">中</span> 我们 300 节点实测已够用，先做「降级模式」即可</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>3.3 移动端到底加了什么</h3>
+<div class="card">
+  <dl class="kv">
+    <dt>对话创作</dt><dd>独立对话窗口，说出想法即可生成；上传图片/视频/音频后继续对话改元素、改构图；支持语音输入（媒体实测「像 ChatGPT」）。</dd>
+    <dt>模板一键跟拍</dt><dd>预置社媒爆款、电商种草、营销推广、生活记录、音乐玩法等模板，<b>替换素材即可出片</b>；对应网页/桌面 v1.5.1 的「元素替换-一键复刻」。</dd>
+    <dt>创作精选</dt><dd>可看优质作品的<b>幕后画布</b>（节点怎么连、提示词怎么写），看到就能复刻——移动端把它做成了「刷短视频」式消费。</dd>
+    <dt>多端接力</dt><dd>手机与网页项目实时同步：手机跑素材、收片审片，回电脑精修；官方商店文案原话「手机下达任务，电脑继续精修」。</dd>
+    <dt>Remote Control</dt><dd>12-18 大会<b>前瞻演示</b>，未上线：对着手机说出故事构想 → 桌面端接手完成角色定妆、动态试镜、关键分镜，再由 Agent 编排镜头与声音，输出完整短片。</dd>
+  </dl>
+  <div class="quote">值得注意的产品判断：移动端<b>不是把小屏当生产力</b>。媒体实测原话是「电脑负责搭框架、做精修，手机负责跑素材、审片、改镜头」。这解释了为什么它敢把画布塞进手机——因为真正高频的三个动作（跑、审、改）都不需要大画布。</div>
+</div>
+
+<h2 id="s4"><span class="num">04</span>功能与交互拆解</h2>
+
+<h3>4.1 AI 生成能力</h3>
+<div class="scroll">
+<table>
+  <thead><tr><th>项</th><th>LibTV 公开信息</th><th>证据强度</th></tr></thead>
+  <tbody>
+    <tr><td>模型聚合</td><td>官方口径 50+ 模型：Seedance 2.6 / 2.5 / 2.5 Flash / 2.5 4K、Kling 4.0 与 4.5 Preview、Wan 3.0 / HappyWan、PixVerse V7、MAGI-2（独家首发）、MiniMax H3、Seedream 5.5、Seedaudio 1.5 等；一个账号内比价切换</td><td><span class="tag t-official">官方</span></td></tr>
+    <tr><td>视频参数</td><td>Seedance 2.5 Flash：480P/720P、单段最长 30s、单次最多 10 图 + 5 视频 + 5 音频输入；Seedance 2.5 独家支持 5 分钟直出；分辨率/时长/首尾帧/参考音视频齐全</td><td><span class="tag t-official">官方更新记录</span></td></tr>
+    <tr><td>参考控制</td><td>多图/多视频/多音频参考；「智能引用 AutoLink」按提示词自动 @ 相关素材；「深度动作捕捉」提取动作/运镜参考；「逐帧拉片」从参考视频拆叙事分镜/运镜/动作/音频素材</td><td><span class="tag t-official">官方</span></td></tr>
+    <tr><td>图像编辑</td><td>Seedream 5.5 像素级可控编辑；「图层分离」把人物/物体/文字/背景拆成可独立编辑图层；「宫格切分」可拖分割线；「影视指导」按配色/构图/风格/节奏四维定调</td><td><span class="tag t-official">官方</span></td></tr>
+    <tr><td>音频</td><td>音频节点（Seedaudio 1.5）生成 BGM/音效；音频节点 v1.5.1 优化；5 分钟音画同步、多语言字幕与双语排布（钛媒体测评）</td><td><span class="tag t-official">官方</span> / <span class="tag t-media">媒体</span></td></tr>
+    <tr><td>剧本</td><td>MAGI-2 剧本生成；v1.5「剧本原创与改编」：按题材/人设/背景辅助原创，台词/冲突局部改写并对比确认，改动会提示对大纲、钩子、伏笔的影响</td><td><span class="tag t-official">官方</span></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>4.2 编辑器与画布交互</h3>
+<ul>
+  <li><b>主干是「无限画布 + 节点工作流」</b>，与我们的画布同构（文本/图像/视频/音频节点 + 连线 + 单节点与整图运行）。</li>
+  <li><b>两种操作模式并存</b>：手动连节点，或把活丢给 Agent（Skill）自动拆镜、建节点、批量优化提示词；「手动生成模式」先审核计划再执行。</li>
+  <li><b>画布即交付看板</b>：v1.5.1 加「节点查看历史生成」；1.5 优化数千节点卡顿并修「偶尔丢节点」。</li>
+  <li><b>3D 预演是对话式的</b>（1.5 的 3D-BOX）：描述场景或上传参考图 → Agent 搭场景、排角色动作与机位、多分镜调度；在手绘轨迹上预览运镜。这一点比我们的 3D 导演台（摆模型 + 机位预设 + 截图）更「一句话」。</li>
+  <li><b>直接嵌剪辑</b>：画布片段可送进「视频剪辑」节点做智能剪辑，再由剪辑页导出工程。</li>
+</ul>
+
+<h3>4.3 素材与项目管理</h3>
+<ul>
+  <li><b>资产卡片化</b>：角色三视图、固定场景、核心道具做成独立资产卡，前期锚定后可跨节点调用、单独局部微调；v1.5「角色造型室」进一步把角色做成可反复出演的资产：可视化调五官/发型/服装，细化痣、雀斑、疤痕，<b>可关联音色、保存角色卡、后续项目继续调用</b>。</li>
+  <li><b>项目 = 一张画布</b>，多端共享同一份云端项目与积分。</li>
+  <li><b>社区即素材库</b>：创作精选公开作品与幕后画布，支持「做同款」。</li>
+</ul>
+
+<h3>4.4 导出与分享</h3>
+<div class="scroll">
+<table>
+  <thead><tr><th>能力</th><th>LibTV</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>成片导出</td><td>MP4；桌面端「成片一键打包导出」</td><td>36氪提到桌面端强化了批量交付</td></tr>
+    <tr><td><b>工程文件导出</b></td><td>保留完整时间线与素材，可进达芬奇 / PR / 剪映继续精修</td><td>桌面端核心卖点之一；对专业团队是硬需求</td></tr>
+    <tr><td>分享</td><td>社区作品页（可看幕后画布、一键复刻）；桌面端可把制作结果同步到飞书群与文档</td><td>分享是「平台内」的，不是文件</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>4.5 账号与付费</h3>
+<ul>
+  <li>积分制，三端通用；网页端免费档每日赠 20 积分（第三方整理，见第九节待核实）；移动端单独一套更低阶梯：最低「尝鲜」29.9 元 / 700 积分，官方称按 Seedance 2 mini + 480P + 5s 可出 17 条（36氪引官方）。</li>
+  <li>新人礼：移动端首次登录 400 积分（约 15 条 5s）；桌面端 12-03 至 12-16 登录赠 600 积分。</li>
+  <li>B 端：抓马剧场计划——正版 IP（火山方舟版权中心、番茄、阅文、点众）+ 算力与现金支持 + 发行分账。</li>
+</ul>
+
+<h3>4.6 性能与本地能力</h3>
+<div class="scroll">
+<table>
+  <thead><tr><th>项</th><th>LibTV</th><th>备注</th></tr></thead>
+  <tbody>
+    <tr><td>是否用本地算力</td><td>桌面端可一键部署 MiniMax H3（INT8+NVFP4 轻量版 / BF16 专业版），本地生成不耗积分</td><td>仅 Windows；硬件门槛高（≥16G 显存 / ≥32G 内存，媒体实测口径）</td></tr>
+    <tr><td>离线能力</td><td>未见「完全离线可用」表述；本地模型生成时不消耗积分，但账号/项目/积分仍需联网同步</td><td><b>待核实</b>：断网后画布能否打开、能否只用本地模型跑通全链</td></tr>
+    <tr><td>本地文件</td><td>本地/NAS 目录直连、改动实时同步、产物回写本地</td><td>官方桌面页 + 媒体实测一致</td></tr>
+    <tr><td>本机软件</td><td>Computer Use 调 Blender/AE/达芬奇、读飞书</td><td>需显式授权</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>4.7 更新节奏</h3>
+<p>官方更新记录可读到的节奏是<b>月度级大版本 + 周级小修</b>：09-11 v1.0（功能密集上线）→ 09-20 v1.5（剧本/导演执导/角色造型室/创意片头/3D-BOX 五件套）→ 11-13 v1.5.1（MAGI-2 独家 + 影视指导 + 元素替换 + 提示词预设/反推）→ 12-01 移动端 → 12-03 桌面端 → 12-16/12-19 移动端 1.2.3/1.2.4 → 12-18 Seedance 2.6 与 Remote Control 前瞻。</p>
+<p class="note">对照我们：「一个版本 = 一个 tag + 一份 Release」的纪律已经在跑，v1.1.x 到 v2.3.0 的密度也不低。差别不在频率，而在<b>每次更新的单位是「闭环」还是「功能点」</b>——我们的 v2.3.0 是「改第 7 镜」闭环，这个方向是对的。</p>
+
+<h2 id="s5"><span class="num">05</span>与小马AI工坊逐项对比</h2>
+<p class="lede">判定口径：<span class="tag t-strong">我们更好</span> / <span class="tag t-tbd">持平</span> / <span class="tag t-weak">我们更差或缺失</span>。我方现状均给出代码位置。</p>
+
+<div class="scroll">
+<table>
+  <thead><tr><th style="width:15%">能力</th><th style="width:27%">LibTV</th><th style="width:38%">小马现状</th><th style="width:20%">判定</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>画布模型</td>
+      <td>无限画布 + 节点 + Agent 双模式；数千节点优化</td>
+      <td>ReactFlow 画布，7 类手工入口 + 资产表/资产设定图/创意策划由自动链编排（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/README.md#L21">README 画布</a>）；300 节点实测：首开 16.3ms / 状态 37.6ms / 保存 23.6ms / 预览 0.14s（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/docs/project-audit-and-roadmap.md#L275-L280">roadmap L275-L280</a>）</td>
+      <td><span class="tag t-tbd">持平</span> 交互同构；规模上它更大，但我们没有可复现的 5000 节点证据</td>
+    </tr>
+    <tr>
+      <td>Agent</td>
+      <td>Agent + 100+ Skill（封装短剧/广告/MV 全流程）；导演分身可导入自己的方法；计划先审后跑</td>
+      <td>Agent 24 个工具（读画布/草稿/落定/改节点/连线/成本预估/分镜体检/等任务/本机文件命令），6 个 SKILL.md，付费操作单独确认卡（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/agent_tools.py#L1287-L1555">agent_tools.py#L1287-L1555</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/agent_skills.py#L1-L20">agent_skills.py</a>）</td>
+      <td><span class="tag t-tbd">各有优势</span> 我们的确认闸门更严（花钱先算后批）；它赢在 Skill 数量与「导演分身」的可导入</td>
+    </tr>
+    <tr>
+      <td>资产一致性</td>
+      <td>资产卡（角色三视图/场景/道具）+ 角色造型室（五官/服装可调、绑音色、跨项目复用）</td>
+      <td>资产表 → 设定图（角色三视图+特写 / 场景广角 / 道具多角度）→ 提示词提到名字<b>自动挂参考图</b>，上限 3 张（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/canvas_runner.py#L76-L83">canvas_runner.py#L76-L83</a>）</td>
+      <td><span class="tag t-weak">部分更差</span> 自动挂参考比它省事，但资产<b>没有跨项目身份、没有版本锁定、不能绑音色</b></td>
+    </tr>
+    <tr>
+      <td>风格控制</td>
+      <td>「影视指导」四维（配色/构图/风格/节奏）；风格精选与参考</td>
+      <td>12 张导演风格卡，一处选择三处注入；导演名不进入生图/生视频提示词（合规写死在数据层，<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/README.md#L24">README L24</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/README.md#L410-L422">L410-L422</a>）</td>
+      <td><span class="tag t-strong">我们更好</span> 合规边界比它清晰；但它可按维度组合，粒度更细</td>
+    </tr>
+    <tr>
+      <td>参考视频 / 元素替换</td>
+      <td>「元素替换-一键复刻」：沿用原视频动作运镜，换角色/场景；模板一键跟拍；智能引用 AutoLink</td>
+      <td>视频节点支持文生/首尾帧/全能参考三模式，KIE 侧支持参考图+参考视频+参考音频（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/registry/canvas_nodes.py#L24-L28">canvas_nodes.py#L24-L28</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/providers/kie.py#L240-L268">kie.py#L240-L268</a>）；有 36 个提示词模板但<b>没有模板层</b></td>
+      <td><span class="tag t-weak">我们更差</span> 底层能力有，产品化没有：无法「一键换主角」</td>
+    </tr>
+    <tr>
+      <td>分镜质量</td>
+      <td>未见等价的静态检查；靠 Agent 批量优化提示词</td>
+      <td><b>分镜体检</b>：零成本查景别单调/运镜雷同/AI 腔，35 种规范运镜写法，只告警不阻断（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/storyboard_lint.py">storyboard_lint.py</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/camera_moves.py">camera_moves.py</a>）</td>
+      <td><span class="tag t-strong">我们更好</span> 生成前就能拦住问题，且不花钱</td>
+    </tr>
+    <tr>
+      <td>逐镜迭代</td>
+      <td>片段重拍（毫秒时间戳选段）；视频智能续写（任意时间点续写）</td>
+      <td>镜头工作台：按镜看首帧/候选/对白/审核，选用即定稿，只补跑一镜，按镜合并、按镜号排序（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/CHANGELOG.md#L5-L16">CHANGELOG v2.3.0</a>）</td>
+      <td><span class="tag t-strong">镜级更强</span> 有稳定镜号与定稿回指，但没有时间轴级重拍</td>
+    </tr>
+    <tr>
+      <td>剪辑</td>
+      <td>智能剪辑：口播去水词/停顿/重复、画中画、B-Roll、花字、卡点、批量广告、智能混剪</td>
+      <td>导演台：导入/入出点截取/时间线排序/6 种转场 + 转场音效/10 款字幕版式/去字幕四手法/补帧/超分/3D 预演（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/DirectorPage.tsx#L875">DirectorPage.tsx#L875</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/routers/director.py#L452-L556">director.py#L452-L556</a>）</td>
+      <td><span class="tag t-weak">部分更差</span> 我们的「剪」更可控，但<b>没有自动化粗剪</b></td>
+    </tr>
+    <tr>
+      <td>交付</td>
+      <td>MP4 + 可编辑工程文件（达芬奇/PR/剪映）+ 一键打包</td>
+      <td>只出 MP4（导演台 merge 后落资产库）</td>
+      <td><span class="tag t-weak">我们更差</span> 专业交付链断在最后一步</td>
+    </tr>
+    <tr>
+      <td>素材管理</td>
+      <td>本地/NAS 直连免上传、改动实时同步、产物回写、跨项目目录复用</td>
+      <td>上传即写进 data 目录（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/storage.py#L77-L87">storage.py#L77-L87</a>）；资产库按类型筛选、分页（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/AssetsPage.tsx#L88-L123">AssetsPage.tsx#L88-L123</a>）</td>
+      <td><span class="tag t-weak">我们更差</span> 大批量素材要先上传，且占本地数据目录</td>
+    </tr>
+    <tr>
+      <td>移动端</td>
+      <td>原生 App（Android 111MB / iOS），对话创作 + 模板 + 精选 + 多端同步</td>
+      <td>响应式 Web（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/styles.css#L333">styles.css 断点 720/860/900/960/1100</a>），窄窗口面板收起为浮层（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/CHANGELOG.md#L1001">CHANGELOG L1001</a>）；<b>无 PWA、无 App</b></td>
+      <td><span class="tag t-weak">我们更差</span> 可局域网访问，但没有「装到桌面/通知/审片」这一层</td>
+    </tr>
+    <tr>
+      <td>桌面端</td>
+      <td>原生客户端：本地文件、Computer Use、本地模型、工程导出、性能优化</td>
+      <td>WebView2 原生窗口壳，起 uvicorn 后指到 127.0.0.1，关窗即停（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/desktop/launcher.py#L1-L20">launcher.py#L1-L20</a>）</td>
+      <td><span class="tag t-weak">形态更差</span> 但对我们是对的：零业务重写、单端口、数据全本地</td>
+    </tr>
+    <tr>
+      <td>本机算力</td>
+      <td>一键部署 MiniMax H3（视频）；仅 Windows</td>
+      <td>本机引擎页：Kokoro 配音、ZipVoice 克隆、RIFE 补帧、Real-ESRGAN 超分、VSR 只给地址；断点续传 + sha256；ComfyUI 工作流节点（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/README.md#L33-L39">README L33-L39</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/engine_install.py">engine_install.py</a>）</td>
+      <td><span class="tag t-strong">我们更广</span> 种类更多、可离线；缺「视频生成模型」这一档</td>
+    </tr>
+    <tr>
+      <td>分享 / 社区</td>
+      <td>平台社区：公开作品 + 幕后画布 + 一键复刻；飞书协作</td>
+      <td>刻意零服务器：只导出/导入分享单元，不托管、不生成链接（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/routers/share.py#L1-L10">share.py#L1-L10</a>）</td>
+      <td><span class="tag t-strong">我们更对</span> 定位决定；但「本地模板复用」这件事值得补</td>
+    </tr>
+    <tr>
+      <td>账号 / 计费</td>
+      <td>手机号/积分/会员/团队席位/分成</td>
+      <td>可选访问口令，无账号体系（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/README.md#L489">README 配置项 APP_PASSWORD</a>）；BYOK 直连，不经过中转</td>
+      <td><span class="tag t-strong">我们更对</span> 不跟</td>
+    </tr>
+    <tr>
+      <td>扩展方式</td>
+      <td>Skill 商店 + 插件（Blender 插件、WorkBuddy 打通）</td>
+      <td>注册制：加档位/节点/配置表不改框架代码，新表自动获得 CRUD+审计+回滚（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/README.md#L448-L479">README L448-L479</a>）</td>
+      <td><span class="tag t-strong">我们更强</span> 但生态是它的量级优势（100+ Skill）</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<div class="card">
+  <h4 style="margin-top:0">一句话总结差异</h4>
+  <p style="margin-bottom:0">它把「专业团队的物理摩擦」当产品做（文件在哪、交付给谁、谁在改）；我们把「模型编排的正确性」当产品做（连得对不对、挂没挂上参考、这一镜改没改到）。<b>下一阶段的差距会落在前者</b>，因为我们编排层的优势已经比较扎实了。</p>
+</div>
+
+<h2 id="s6"><span class="num">06</span>建议：先做（5 件）</h2>
+<p class="lede">排序依据：能否落在现成数据结构上、是否不需要新增外部依赖、是否直接改善「从分镜到成片」主链路。每条都写了做法 / 目的 / 原因（含对比、成本与风险）。</p>
+
+<div class="rec">
+  <h4>① 资产卡：把「角色/场景/道具」升级成可跨项目复用的实体 <span class="tag t-do">先做</span></h4>
+  <div class="row"><b>做法</b><div>新增 <code>asset_cards</code> 表（<code>name / kind / visual_desc / ref_asset_ids / voice_id / version / locked / updated_at</code>）+ 一条追加迁移；<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/AssetsPage.tsx">AssetsPage</a> 加「资产卡」页签（从已有资产一键成卡、可绑一条配音做音色）；画布资产表节点解析时<b>先按 card_id、再回退按名字</b>挂参考；新画布工具栏加「引入资产卡」。对应接口：<code>GET/POST /api/asset-cards</code>、<code>POST /api/projects/{id}/cards/import</code>。</div></div>
+  <div class="row"><b>目的</b><div>一部剧的主角只维护一份；开新一集/新项目直接拉卡，不用重出设定图。</div></div>
+  <div class="row"><b>原因</b><div>LibTV v1.5「角色造型室」把角色做成可反复出演的资产并绑音色，说明这一步是行业共识。<b>对比方案</b>：① 每集重出设定图——重复付费且长相漂移；② 把设定图塞进提示词库——做不到版本锁定与音色绑定；③ 只按名字匹配（现状）——重名即错、跨项目不可见。<b>成本</b>：1 表 + 1 迁移 + 2 个页面 + 解析函数一处分支。<b>风险</b>：改成按卡匹配会改变历史项目行为，必须保留「无卡时回退按名」，并加一条回归用例（同一画布前后产物一致）。</div></div>
+</div>
+
+<div class="rec">
+  <h4>② 导演台导出可编辑工程（FCPXML / OTIO） <span class="tag t-do">先做</span></h4>
+  <div class="row"><b>做法</b><div>新增 <code>POST /api/director/export-timeline</code>，<code>format=fcpxml|otio</code>：用 merge 时已经算好的时间线（片段顺序、入出点、6 种转场、字幕段）序列化成 FCPXML 1.9（达芬奇 / PR / FCP 均可读）与 OTIO；<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/DirectorPage.tsx">DirectorPage</a> 导出区加「工程文件（.fcpxml / .otio）」，并在导出前提示「素材路径：本地绝对路径」。</div></div>
+  <div class="row"><b>目的</b><div>交付的是能继续精修的时间线，不是一个压死的 MP4。</div></div>
+  <div class="row"><b>原因</b><div>这是 LibTV 桌面端最硬的差异化，也是我们「专业交付」的唯一天花板。<b>对比方案</b>：① EDL——丢转场、丢字幕；② 让用户自己按 MP4 重剪——最贵；③ 直接导 Premiere XML——只服务一家 NLE。FCPXML + OTIO 两条腿覆盖最广。<b>成本</b>：1 个序列化模块 + 1 个端点（区间计算已在 <a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/routers/director.py#L441-L556">director.py#L441-L556</a>）。<b>风险</b>：各家 NLE 对 FCPXML 版本挑剔，必须给出「已验证：达芬奇 x / PR y」的最小矩阵，不做无验证的兼容承诺；转场映射不上的要显式降级为硬切并在响应里说明。</div></div>
+</div>
+
+<div class="rec">
+  <h4>③ 时间轴选段重拍（成片时间 → 镜号 → 只补这一镜） <span class="tag t-do">先做</span></h4>
+  <div class="row"><b>做法</b><div>导演台时间轴支持框选一段 → <code>POST /api/director/resolve-range</code> 把区间映射回镜号（复用成片「按镜区间」的计算，字幕就是这么对齐的）→ 弹窗写明「将重跑第 7 镜，替换本段」→ 调已有的 <code>run_node</code> 只补这一镜 → 工作台自动出现新候选，选完「用所选重出成片」。</div></div>
+  <div class="row"><b>目的</b><div>把「第 3 秒那个镜头不对」变成两次点击。</div></div>
+  <div class="row"><b>原因</b><div>LibTV v1.0 的「片段重拍（毫秒级时间戳）」就是这件事。<b>我们其实已经具备 90%</b>：稳定 <code>shot_id</code>、按镜补跑、按镜合并、定稿可指回旧候选（v2.3.0）。缺的只是「时间轴 → 镜号」这座桥。<b>对比方案</b>：回画布找节点再补跑——链路长、容易改错镜。<b>成本</b>：1 个映射端点 + 时间轴框选交互。<b>风险</b>：有转场时区间会偏移，必须以成片实际区间为准（不要用原始片段时长累加），并给「选中的区间跨了两镜」的明确提示而不是猜。</div></div>
+</div>
+
+<div class="rec">
+  <h4>④ 静音与气口自动剪（纯本地，不花钱） <span class="tag t-do">先做</span></h4>
+  <div class="row"><b>做法</b><div>导演台加「智能修剪」：后端用 ffmpeg <code>silencedetect</code> 出静音区间，与字幕/台词时间轴对齐 → 列出可剪段（前后各留 120ms 缓冲，避免切掉字头）→ 人工勾选后一次性套用，产出<b>新资产</b>，原片不动（沿用去字幕/补帧的既有约定）。</div></div>
+  <div class="row"><b>目的</b><div>口播、配音旁白类成片自动去长停顿，缩短时长。</div></div>
+  <div class="row"><b>原因</b><div>LibTV 智能剪辑里最实用的一条就是「去水词/停顿/重复」，而我们完全没做。<b>对比方案</b>：① 云端 ASR 识别「嗯/啊」——要联网、要钱，与自托管定位冲突；② 让用户手剪——最费时；③ 只做「整段删除」——不如按静音阈值。<b>成本</b>：1 个检测端点 + 1 个确认面板，零模型调用。<b>风险</b>：会误剪戏剧性停顿，所以必须「先列出来给人看」，不做全自动；静音阈值与最小静音时长要暴露成参数（不同麦克风差异很大）。</div></div>
+</div>
+
+<div class="rec">
+  <h4>⑤ 移动端「收片 / 审片」轻模式 + PWA + 语音输入 <span class="tag t-do">先做</span></h4>
+  <div class="row"><b>做法</b><div>新增独立路由 <code>/m</code>（同一套 API、同一份数据），只做四个动作：<b>看任务</b>（进行中/完成/失败，可重试）、<b>审片</b>（看候选、选用/驳回）、<b>改一句提示词并重跑</b>、<b>语音输入</b>（Web Speech API，不可用时整块不显示）；加 <code>manifest.webmanifest</code> + service worker 缓存外壳；用已有 <code>APP_PASSWORD</code> + <code>HOST=0.0.0.0</code> 支持局域网访问。</div></div>
+  <div class="row"><b>目的</b><div>通勤时跑素材、审片、改镜头；回电脑接着精修。</div></div>
+  <div class="row"><b>原因</b><div>LibTV 移动端被验证的三个高频动作就是「跑 / 审 / 改」，而不是在小屏上搭工作流（36氪记录了画布移植「两边都不讨好」）。<b>对比方案</b>：① 把整块画布塞进手机——我们要付出双端维护成本，收益最低；② 做原生 App——发版、签名、审核成本与单机自托管定位不符；③ 什么都不做——丢掉「灵感来了立刻记一笔」的场景。PWA 是成本最低的那条。<b>成本</b>：1 个轻页面 + manifest/SW；复用现有鉴权。<b>风险</b>：iOS 对 PWA 通知支持有限，需在界面写明「通知仅在 Android/桌面生效」；<code>/m</code> 必须与主界面共用同一套权限校验，不能因为「轻」而漏掉 <code>require_auth</code>。</div></div>
+</div>
+
+<h2 id="s7"><span class="num">07</span>建议：后做（6 件）</h2>
+
+<div class="rec later">
+  <h4>A. 模板 / 复刻层：把「参考视频 + 变量槽位」存成可套用的模板 <span class="tag t-later">后做</span></h4>
+  <div class="row"><b>做法</b><div>在现有提示词库之上加「模板」实体：<code>ref_video_asset_id</code> + 提示词骨架 + <code>{{角色}}{{场景}}</code> 槽位 + 推荐模型/时长/画幅；画布工具栏「套用模板」= 按模板铺一条链（全能参考视频节点 + 图片节点 + 成片），槽位用资产卡填充。</div></div>
+  <div class="row"><b>目的</b><div>从「会写提示词的人能做」变成「有素材的人能做」。</div></div>
+  <div class="row"><b>原因</b><div>这是 LibTV 增长最快的一条（移动端「做同款」、v1.5.1「元素替换」）。<b>为什么放后</b>：它依赖①资产卡先落地，否则槽位无处可取；且需要先定义「模板里的参考视频从哪来、版权怎么提示」。<b>成本</b>：1 表 + 1 个铺链函数（可复用 <code>draft_canvas</code>）。<b>风险</b>：用户自带参考视频的版权与合规，界面上要写清「模板只替换你提供的素材」。</div></div>
+</div>
+
+<div class="rec later">
+  <h4>B. 本地 / NAS 素材目录直连（只读优先） <span class="tag t-later">后做</span></h4>
+  <div class="row"><b>做法</b><div>配置加 <code>local_roots</code>（白名单目录列表）→ <code>GET /api/local-assets?root=</code> 列目录、按需生成缩略图（缓存到 data 目录）→ 媒体走带签名与有效期的 <code>/media-local</code>；画布/资产页可直接引用本地文件而不复制；<b>先只读</b>，产物回写作为后续开关。</div></div>
+  <div class="row"><b>目的</b><div>几百张分镜图、几十 G 原片不用先上传。</div></div>
+  <div class="row"><b>原因</b><div>LibTV 桌面端最被实测称赞的一条（「连上传进度条都没有」）。<b>为什么放后</b>：它动的是存储与媒体安全边界（现有的媒体授权是 Cookie/签名 token + Range），一旦允许任意绝对路径就是新的攻击面；roadmap 也明确「主链路稳定后再评估」。<b>成本</b>：1 组端点 + 缩略图缓存 + 路径守卫。<b>风险</b>：路径穿越、符号链接、网络盘断连；必须强制白名单 + 规范化绝对路径 + 断连超时。</div></div>
+</div>
+
+<div class="rec later">
+  <h4>C. 风格卡拆维度 + 「导演预设包」导入导出 <span class="tag t-later">后做</span></h4>
+  <div class="row"><b>做法</b><div>风格卡从单卡拆成「风格 / 配色 / 构图 / 节奏」四个可组合维度（仍是三处注入、导演名仍不进生图生视频提示词）；把「创作 Agent 每阶段提示词 + 风格卡 + 参数档位」打成一个 JSON 预设包，走已有 <code>config_transfer_service</code> 导出/导入。</div></div>
+  <div class="row"><b>目的</b><div>同一套审美可复用、可分享给同事；不同项目按维度微调。</div></div>
+  <div class="row"><b>原因</b><div>LibTV 的「影视指导」四维与「导演分身（可导入自己的方法）」指向同一件事。<b>对比方案</b>：继续加整卡——组合爆炸（12 卡 → 4 维可组合数量级更大）。<b>成本</b>：数据层加字段 + 提示词拼接函数；预设包复用现成导入导出。<b>风险</b>：四段提示词拼起来容易过长，需要每维长度上限与「只注入非空维度」。</div></div>
+</div>
+
+<div class="rec later">
+  <h4>D. 视频「同镜多模型」并行出片 + 对比选片 <span class="tag t-later">后做</span></h4>
+  <div class="row"><b>做法</b><div>视频节点参数多一个「同镜并行模型（最多 3 个）」，一次派发多任务，产物进入同一镜的候选列表；工作台按镜并排对比。复用现有图片「多模型对比批量」的实现与任务中心。</div></div>
+  <div class="row"><b>目的</b><div>不同镜头适合不同模型（大场面 / 微表情 / 复杂运镜）。</div></div>
+  <div class="row"><b>原因</b><div>LibTV 的「一个账号内比价切换」是它的商业模式优势，我们不需要比价，但<b>需要「一次看到三个模型对同一镜的答案」</b>。<b>为什么放后</b>：费用翻倍，必须先把「预估花费 + 二次确认」扩展到多模型场景（我们已有 <code>preview_canvas</code> 的调用数预估）。<b>风险</b>：并发打满上游限流；需按 provider 做并发上限。</div></div>
+</div>
+
+<div class="rec later">
+  <h4>E. 参考视频拉片 → 自动生成分镜表 <span class="tag t-later">后做</span></h4>
+  <div class="row"><b>做法</b><div>上传参考视频 → 抽帧 +（可选）多模态模型描述 → 按镜头切分输出「镜号 / 景别 / 运镜 / 时长 / 画面」表，直接落成一个分镜节点；运镜词强制走已有 35 词表，落不进词表的标「待人工确认」。</div></div>
+  <div class="row"><b>目的</b><div>看到好片能拆成可执行的分镜，而不是凭感觉描述。</div></div>
+  <div class="row"><b>原因</b><div>LibTV v1.0「逐帧拉片」是独家功能。<b>为什么放后</b>：切点检测与镜头描述的质量取决于多模态模型，且我们已有 <code>camera_moves</code> 词表与<b>分镜体检</b>可以做「拉片结果的自动校验」——先把词表与体检打磨好，拉片才有落点。<b>成本</b>：1 个抽帧切分服务 + 1 次多模态调用。<b>风险</b>：模型乱写运镜，必须先过体检再入库。</div></div>
+</div>
+
+<div class="rec later">
+  <h4>F. 大画布降级模式 <span class="tag t-later">后做</span></h4>
+  <div class="row"><b>做法</b><div>节点数超阈值（如 200）时自动：关缩略图预加载、关节点入场动画、状态轮询只拉可见区域；工具栏给出「性能模式」开关并显示当前节点数。</div></div>
+  <div class="row"><b>目的</b><div>上百镜的项目不卡，而不是追求 5000 节点。</div></div>
+  <div class="row"><b>原因</b><div>LibTV 用「5000 节点流畅」做卖点（产品介绍口径、无独立验证）。<b>我们不该跟这个数字</b>：roadmap 已定「不做 3D 编排与实时渲染的军备竞赛」，个人创作也到不了 5000 节点；但 300 节点以上的<b>拖动帧率至今未测</b>（roadmap 明说需要真人拖）。降级模式是低成本的兜底。<b>风险</b>：降级后用户以为「产物没了」，需要明确的状态提示。</div></div>
+</div>
+
+<h2 id="s8"><span class="num">08</span>建议：不做，以及为什么</h2>
+
+<div class="rec no">
+  <h4>① Computer Use 驱动本机专业软件（Blender / AE / 达芬奇 / 飞书） <span class="tag t-no">不做</span></h4>
+  <p style="margin:6px 0 0">它需要「授权 Agent 操作整台电脑」，与我们「本机能力默认关闭、命令不可逆要逐次确认」的安全取向正面冲突（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/agent_tools.py#L1541-L1554">agent_tools.py#L1541-L1554</a> 把「运行命令」定为最高风险档）。收益也对不上：我们的用户是个人创作者与小团队，不跑 AE 合成与达芬奇调色流水线。真正需要的「三维预演」我们已有 3D 导演台（摆位 + 机位预设 + 截首帧命中图片节点），成本低两个数量级。</p>
+</div>
+
+<div class="rec no">
+  <h4>② 内置一键部署本地视频大模型 <span class="tag t-no">不做</span></h4>
+  <p style="margin:6px 0 0">LibTV 只支持 Windows、要求 ≥16G 显存（媒体实测），且它自己也在靠云端积分赚钱——这条能力更像「专业团队的降本插件」，不是普适功能。我们已经有本机引擎框架（断点续传 + sha256 + 硬件门槛判断）与 <b>ComfyUI 节点</b>：想用本地视频模型的人，本来就在跑 ComfyUI。要做的话，正确做法是「提供一份 ComfyUI 视频工作流模板 + 参数映射说明」，而不是自己分发几十 G 权重与许可谈判。</p>
+</div>
+
+<div class="rec no">
+  <h4>③ 云端社区 / 积分会员 / 团队席位 / B 端分成 <span class="tag t-no">不做</span></h4>
+  <p style="margin:6px 0 0">这不是「功能落后」，是「定位不同」。BYOK、单机、数据不出本机、非商业许可是我们的立身之本；一旦做账号与积分，就要做风控、发票、内容审核、模型采购与履约——那是另一家公司。可以借鉴的只有「本地模板复用」，见第七节 A。</p>
+</div>
+
+<div class="rec no">
+  <h4>④ 图像高级编辑三件套（图层分离 / 宫格切分 / 深度动作捕捉） <span class="tag t-no">不做</span></h4>
+  <p style="margin:6px 0 0">这三项都强依赖它自研或独家接入的模型（MAGI-2、Seedream 5.5 像素级编辑）。我们是 BYOK 聚合层，做不到「模型没有的能力」；硬做等于自建推理服务。图层分离若真需要，正确路径是「用户自己的 ComfyUI 工作流」——现有节点已经支持把上游图片填进参考槽位。</p>
+</div>
+
+<div class="rec no">
+  <h4>⑤ 5000 节点性能军备 <span class="tag t-no">不做</span></h4>
+  <p style="margin:6px 0 0">见第七节 F。我们的性能预算应以「gzip 体积 + 实测节点数」为准（roadmap 已这么定），而不是对齐一个没有独立验证的宣传数字。</p>
+</div>
+
+<h2 id="s9"><span class="num">09</span>待核实清单</h2>
+<p class="lede">以下内容在公开资料里只有单一来源或只有产品介绍口径，落地决策前需要验证，本报告未把它们当作事实使用。</p>
+<div class="scroll">
+<table>
+  <thead><tr><th>条目</th><th>目前证据</th><th>建议核实方式</th></tr></thead>
+  <tbody>
+    <tr><td>桌面端「5000 节点流畅」</td><td>官方演示 + 第三方体验文，无独立压测数据</td><td>装客户端用同一份画布对比 300 / 1000 节点拖动帧率</td></tr>
+    <tr><td>本地 H3 的真实出片质量与速度</td><td>媒体体验（16G 显存 / 32G 内存门槛）</td><td>同机对比云端 Seedance 同 prompt 的成片</td></tr>
+    <tr><td>工程文件兼容性</td><td>媒体称「进达芬奇/PR 时间线完整」</td><td>导出后逐项核对：转场、字幕、音轨、素材离线重链</td></tr>
+    <tr><td>网页端会员价格（599 元/年、1500 积分/月等）</td><td>第三方价格站整理</td><td>以官网会员页实时价为准（本报告只用 36氪引官方的移动端 29.9 元档）</td></tr>
+    <tr><td>MAGI-2 积分消耗（30s/1080P ≈ 360 积分）</td><td>产品介绍口径</td><td>官网价目 / 实际下单页</td></tr>
+    <tr><td>「抽卡成功率超 90%」</td><td>官方 v1.5.1 文案</td><td>无法复现，按营销口径处理</td></tr>
+    <tr><td>断网后能否只用本地模型跑通全链</td><td>未见明确表述</td><td>断网实测：项目能否打开、积分是否必须在线</td></tr>
+    <tr><td>Remote Control 的形态与时间</td><td>12-18 大会前瞻演示，未上线</td><td>关注后续版本说明；不要按已上线规划</td></tr>
+    <tr><td>移动端画布的实际可用度</td><td>官方文案 vs 媒体「两边都不讨好」的吐槽</td><td>真机试用：新建节点、连线、改参数的操作步数</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="s10"><span class="num">10</span>来源清单</h2>
+<div class="card">
+  <ul style="margin-left:18px">
+    <li>LibTV 官网首页 — <a href="https://www.libtv.com/">https://www.libtv.com/</a>（= <a href="https://www.liblib.tv/">liblib.tv</a>），抓取 2026-12-20</li>
+    <li>LibTV 官方版本更新记录 — <a href="https://www.liblib.tv/feature-updates">https://www.liblib.tv/feature-updates</a>（v1.0 / v1.5 / v1.5.1）</li>
+    <li>LibTV 桌面端官方页 — <a href="https://www.libtv.com/desktop">https://www.libtv.com/desktop</a>（安装包路径含 1.1.15）</li>
+    <li>LibTV 移动端官网页 — <a href="https://www.liblib.tv/wappro">https://www.liblib.tv/wappro</a></li>
+    <li>小米应用商店 LibTV — <a href="https://app.mi.com/details?id=com.liblib.libtv">app.mi.com/details?id=com.liblib.libtv</a>（v1.2.3 / 2026-12-16）</li>
+    <li>应用宝 LibTV — <a href="https://sj.qq.com/appdetail/com.liblib.libtv">sj.qq.com/appdetail/com.liblib.libtv</a>（v1.2.4 / 2026-12-19）</li>
+    <li>36氪·光锥智能《试水C端、深挖B端，LibTV能做成AI版剪映吗？》 — <a href="https://36kr.com/p/4097702802670856">36kr.com/p/4097702802670856</a>（2026-12-04）</li>
+    <li>极客公园《在手机上做 AI 视频，LibTV APP 真让我玩爽了》 — <a href="http://m.toutiao.com/group/7714579913088565795/">toutiao 转载</a></li>
+    <li>人人都是产品经理《LibTV 桌面端，把整台电脑都变成了你的 AIGC 工作台》 — <a href="http://m.toutiao.com/group/7715006019184722447/">toutiao 转载</a></li>
+    <li>AIHub《LibTV桌面端》 — <a href="https://www.aihub.cn/tools/libtv-desktop/">aihub.cn/tools/libtv-desktop</a>（2026-12-04）</li>
+    <li>Houdao《LibTV桌面端发布：支持本地素材、飞书协作和 Computer Use》 — <a href="https://www.houdao.com/d/34734-LibTV-zhuo-mian-duan-fa-bu-zhi-chi-ben-di-su-cai-fei-shu-xie-zuo-he-Computer-Use">houdao.com/d/34734</a>（2026-12-05）</li>
+    <li>新浪科技《LibTV亮相火山引擎原动力大会：Seedance 2.6上线》 — <a href="http://m.toutiao.com/group/7720874002427773480/">toutiao 转载</a>（2026-12-19）</li>
+    <li>钛媒体《LibTV把100+AI视频魔法，封装进 Skill 商店》测评 — <a href="https://www.tmtpost.com/8064076.html">tmtpost.com/8064076</a></li>
+    <li>霞光社《LibTV 1.5 的五项升级》 — <a href="https://xiaguangshe.com/en/16158/">xiaguangshe.com/en/16158</a></li>
+  </ul>
+</div>
+
+<footer>
+  <p>本报告为竞品调研与建议，未修改任何代码。所有「我方现状」结论均可在仓库中按链接核对；LibTV 侧结论按来源标注可信度，标注「待核实」的条目不作为决策依据。</p>
+  <p>调研：竞品调研分析师 · 2026-12-20</p>
+</footer>
+
+</div>
+</body>
+</html>
