@@ -60,6 +60,7 @@ from app.services import (
     log_service,
     mcp_gate,
     ollama_service,
+    provider_store,
 )
 from app.services.runner import runner
 
@@ -108,10 +109,94 @@ async def lifespan(app: FastAPI):
     await engine_install.shutdown()
     # 挂着等确认的 MCP 调用随进程一起结束，不让它悬在 dsh 那一侧
     mcp_gate.cleanup_stale()
+    # 对话 / Agent 复用的 httpx 连接池随进程退出一起关，别留半开连接
+    await provider_store.close_pooled_adapters()
     runner.shutdown()
 
 
 app = FastAPI(title=APP_NAME, version=__version__, lifespan=lifespan)
+
+
+class ApiJsonGzipMiddleware:
+    """只压 `/api/` 下的小体积 JSON 响应。
+
+    为什么不挂 Starlette 的全局 GZip：全局中间件会把 `/media/` 下的 mp4 也包进来，
+    既破坏 Range 又白烧 CPU（静态资源那边已单独按文件压过，见 `_gzip_asset`）。
+    这里只认 `application/json` 且一次收齐的响应；SSE（`text/event-stream`）与
+    文件下载看到 Content-Type 不匹配就直接透传，不缓冲。
+
+    画布状态轮询在 300 节点 / 2000 任务下约 450 KB，压完约 20 KB——
+    前端契约一个字段都没改，省的是传输体积。
+    """
+
+    def __init__(self, app, minimum_size: int = 1024) -> None:
+        self.app = app
+        self.minimum_size = minimum_size
+
+    async def __call__(self, scope, receive, send):  # noqa: ANN001
+        if scope["type"] != "http" or not str(scope.get("path", "")).startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+        if scope.get("method") == "HEAD":
+            # HEAD 没有响应体，不能按空 body 重算 Content-Length
+            await self.app(scope, receive, send)
+            return
+        if "gzip" not in (Headers(scope=scope).get("accept-encoding") or "").lower():
+            await self.app(scope, receive, send)
+            return
+
+        start: dict = {}
+        chunks: list[bytes] = []
+        pass_through = False
+
+        async def send_wrapper(message):  # noqa: ANN001
+            nonlocal pass_through
+            if message["type"] == "http.response.start":
+                ctype = ""
+                for key, value in message.get("headers") or []:
+                    name = key.lower()
+                    if name == b"content-type":
+                        ctype = value.decode("latin-1").lower()
+                    elif name == b"content-encoding":
+                        pass_through = True
+                if pass_through or not ctype.startswith("application/json"):
+                    pass_through = True
+                    await send(message)
+                    return
+                start.update(message)
+                return
+            if message["type"] == "http.response.body" and not pass_through:
+                chunks.append(message.get("body") or b"")
+                if message.get("more_body", False):
+                    return
+                await self._flush(start, b"".join(chunks), send)
+                return
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+    async def _flush(self, start: dict, body: bytes, send) -> None:  # noqa: ANN001
+        headers = [
+            (key, value)
+            for key, value in start.get("headers") or []
+            if key.lower() not in (b"content-length", b"content-encoding")
+        ]
+        if len(body) >= self.minimum_size:
+            packed = gzip.compress(body, 6)
+            headers += [
+                (b"content-encoding", b"gzip"),
+                (b"content-length", str(len(packed)).encode()),
+                (b"vary", b"Accept-Encoding"),
+            ]
+            payload = packed
+        else:
+            headers.append((b"content-length", str(len(body)).encode()))
+            payload = body
+        await send({"type": "http.response.start", "status": start["status"], "headers": headers})
+        await send({"type": "http.response.body", "body": payload})
+
+
+app.add_middleware(ApiJsonGzipMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

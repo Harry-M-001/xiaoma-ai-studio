@@ -53,6 +53,8 @@ async def delete_provider(service_id: int, db: AsyncSession = Depends(get_db)) -
         raise HTTPException(status_code=404, detail="模型服务不存在")
     await db.delete(row)
     await db.commit()
+    # 连接池里可能还挂着这个服务的客户端；删掉服务后一起关掉
+    await provider_store.forget_adapter(service_id)
     return {"ok": True}
 
 

@@ -13,6 +13,10 @@ class Base(DeclarativeBase):
     """所有 ORM 模型的基类。"""
 
 
+# SQLite 文件库默认用 NullPool：每个 session 都会新建一条 aiosqlite 连接线程。
+# 这里保留 NullPool——全局连接池会把池队列绑死在某个事件循环上，测试里每个用例
+# 一个循环就会报 `bound to a different event loop`。写库开销改在 PRAGMA 上省：
+# `synchronous=NORMAL` 让每次 commit 不再 fsync（见 _set_sqlite_pragma）。
 engine = create_async_engine(
     settings.database_url,
     echo=False,
@@ -35,6 +39,11 @@ def _set_sqlite_pragma(dbapi_connection, connection_record):  # noqa: ANN001
     cursor.execute("PRAGMA journal_mode=WAL")
     cursor.execute("PRAGMA foreign_keys=ON")
     cursor.execute("PRAGMA busy_timeout=20000")
+    # WAL 下 synchronous=NORMAL 仍然保证「库不会写坏」，只是掉电时可能丢最后几次
+    # 已提交的事务；换来的是每次 commit 不再做 fsync。任务完成时逐条落库本来
+    # 就是 200 次小事务（并发 4 / 20 实测 557 / 1077 ms），这一条把其中最大的
+    # 固定开销去掉了。进程崩溃不受影响（崩溃的是进程，不是操作系统）。
+    cursor.execute("PRAGMA synchronous=NORMAL")
     cursor.close()
 
 

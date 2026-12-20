@@ -310,7 +310,7 @@ def test_goal_mode_does_not_tell_the_user_to_use_goal_again_on_round_limit():
 
     adapter = FakeAdapter()
 
-    async def fake_resolve(db, session):
+    async def fake_resolve(db, session, reuse_client=False):
         return adapter, "fake-model", "Fake"
 
     async def case():

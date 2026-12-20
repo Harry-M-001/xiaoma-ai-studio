@@ -6,6 +6,11 @@
 覆盖：
 - 方舟 Ark：Seedream 5.5 / 5.0 Pro 图片、Seedance 2.0 / 2.5 视频
 - 百炼 DashScope：Qwen-Image 2.1 图片、Wan 3.0 视频
+- OpenAI 兼容文本：`/openai/v1/chat/completions`（SSE 流式），用于零费用测对话链路
+
+性能基线（`backend/tools/perf_baseline.py`）还会用它做两件事：
+- `--tls-cert/--tls-key` 起 HTTPS，用来量「每轮对话是否重复握手」；
+- `GET /__stats` 读客户端连接数（同一 TCP 连接复用不会新增，重连一次 +1）。
 
 请求头按官方文档校验（缺了就回对应的 4xx，而不是默默放行）：
 - 两家都要 `Authorization: Bearer <key>`
@@ -39,7 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from PIL import Image, ImageDraw, ImageFont
 
 app = FastAPI(title="小马 AI 工坊 · 模拟模型服务")
@@ -63,6 +68,21 @@ BAILIAN_MODELS = {
 
 # 任务表：task_id -> {provider, model, kind, duration, size, polls, created}
 _TASKS: dict[str, dict[str, Any]] = {}
+
+# 客户端 TCP 连接计数：ASGI scope 里的 client 端口每条连接唯一。
+# 对话复用连接池时，几十轮也只算一条；每轮新建客户端则会一轮一条。
+_CONNECTIONS: set[tuple[str, int]] = set()
+_REQUEST_COUNT = 0
+
+
+@app.middleware("http")
+async def _count_connections(request: Request, call_next):
+    global _REQUEST_COUNT
+    client = request.scope.get("client")
+    if client:
+        _CONNECTIONS.add((str(client[0]), int(client[1])))
+    _REQUEST_COUNT += 1
+    return await call_next(request)
 
 
 # --------------------------------------------------------------------------
@@ -475,8 +495,66 @@ async def bailian_qwen_image(request: Request):
 
 
 # --------------------------------------------------------------------------
+# OpenAI 兼容文本（对话链路基线用；不产出任何真实内容）
+# --------------------------------------------------------------------------
+
+
+@app.get("/openai/v1/models")
+async def openai_models(request: Request):
+    if not _bearer(request):
+        return _auth_error("openai")
+    return {"data": [{"id": "mock-chat", "object": "model"}]}
+
+
+@app.post("/openai/v1/chat/completions")
+async def openai_chat(request: Request):
+    if not _bearer(request):
+        return _auth_error("openai")
+    bad = _check_json(request, "openai")
+    if bad:
+        return bad
+    body = await request.json()
+    _log({
+        "provider": "openai", "event": "chat", "model": body.get("model"),
+        "stream": bool(body.get("stream")),
+        "messages": len(body.get("messages") or []),
+        "auth_ok": _bearer(request) in ("mock-key", "mock-any"),
+    })
+    pieces = ["模拟", "回复", "。"]
+    if not body.get("stream"):
+        return {
+            "id": "mock-chat",
+            "model": body.get("model"),
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "".join(pieces)},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 3, "total_tokens": 4},
+        }
+
+    async def events():
+        for piece in pieces:
+            chunk = {
+                "id": "mock-chat",
+                "model": body.get("model"),
+                "choices": [{"index": 0, "delta": {"content": piece}}],
+            }
+            yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream")
+
+
+# --------------------------------------------------------------------------
 # 辅助端点：给测试脚本读日志 / 清空任务
 # --------------------------------------------------------------------------
+
+
+@app.get("/__stats")
+async def stats():
+    """连接数 / 请求数：判断对话客户端有没有复用 TCP 连接。"""
+    return {"connections": len(_CONNECTIONS), "requests": _REQUEST_COUNT}
 
 
 @app.get("/__requests")
@@ -489,7 +567,10 @@ async def get_requests():
 
 @app.post("/__reset")
 async def reset():
+    global _REQUEST_COUNT
     _TASKS.clear()
+    _CONNECTIONS.clear()
+    _REQUEST_COUNT = 0
     if LOG_PATH.is_file():
         LOG_PATH.unlink()
     return {"ok": True}
@@ -502,16 +583,23 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--log", default=str(Path.cwd() / "mock_requests.jsonl"))
     parser.add_argument("--media-dir", default=str(Path(tempfile.gettempdir()) / "xiaoma-mock-media"))
+    parser.add_argument("--tls-cert", default="", help="PEM 证书；与 --tls-key 一起给出时起 HTTPS")
+    parser.add_argument("--tls-key", default="", help="PEM 私钥")
     args = parser.parse_args()
 
     MEDIA_DIR = Path(args.media_dir)
     MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     LOG_PATH = Path(args.log)
-    PUBLIC_BASE = f"http://{args.host}:{args.port}"
+    scheme = "https" if args.tls_cert and args.tls_key else "http"
+    PUBLIC_BASE = f"{scheme}://{args.host}:{args.port}"
 
     import uvicorn
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        app, host=args.host, port=args.port, log_level="info",
+        ssl_certfile=args.tls_cert or None,
+        ssl_keyfile=args.tls_key or None,
+    )
 
 
 if __name__ == "__main__":

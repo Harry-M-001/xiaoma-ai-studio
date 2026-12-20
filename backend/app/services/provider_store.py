@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import weakref
 from dataclasses import dataclass
 from typing import Any
 
@@ -111,6 +113,76 @@ def build_adapter(row: ProviderService) -> BaseAdapter:
     api_key = security.decrypt(row.api_key_enc)
     base_url = row.base_url or (DEFAULT_ARK_BASE if row.kind == "ark" else "")
     return adapters.build_adapter(row.kind, base_url, api_key)
+
+
+# ---------------------------------------------------------------------------
+# 连接复用池
+#
+# 对话 / Agent 每来一条消息都会 resolve 一次模型。以前每次都新建适配器、新建
+# httpx.AsyncClient，这条消息收完就 close——于是**每轮都要重新握手一次 TCP + TLS**
+# （本机自签实测约 27 ms/轮）。把适配器按「服务 + 连接配置」缓存起来，连接池就能
+# 跨轮复用；配置（地址 / Key）一变，旧适配器关掉换新的。
+#
+# 池按事件循环分桶：pytest 每个用例一个循环、uvicorn 一个循环，混用会把属于
+# 已关闭循环的连接拿出来用（httpx 会报 Event loop is closed）。分桶后互不干扰。
+# ---------------------------------------------------------------------------
+
+_POOL: "weakref.WeakKeyDictionary[Any, dict[int, tuple[BaseAdapter, tuple]]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _adapter_signature(row: ProviderService) -> tuple:
+    """决定「这个缓存还能不能用」的配置指纹。"""
+    base_url = row.base_url or (DEFAULT_ARK_BASE if row.kind == "ark" else "")
+    return (row.kind, base_url, row.api_key_enc)
+
+
+async def _close_quietly(adapter: BaseAdapter) -> None:
+    try:
+        await adapter.close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+async def acquire_adapter(row: ProviderService) -> BaseAdapter:
+    """取一个可复用连接的适配器（同服务 + 同配置 = 同一个 httpx 连接池）。
+
+    调用方**不要 close** 它：连接留在池里给下一轮用。配置变更时这里会先把旧
+    适配器关掉，所以不会出现「改了 Key 还在用旧连接」。
+    """
+    loop = asyncio.get_running_loop()
+    pool = _POOL.get(loop)
+    if pool is None:
+        pool = {}
+        _POOL[loop] = pool
+    signature = _adapter_signature(row)
+    entry = pool.get(row.id)
+    if entry is not None and entry[1] == signature:
+        return entry[0]
+    if entry is not None:
+        await _close_quietly(entry[0])
+    adapter = build_adapter(row)
+    pool[row.id] = (adapter, signature)
+    return adapter
+
+
+async def forget_adapter(service_id: int) -> None:
+    """服务被删除 / 改动后，把它的缓存适配器关掉。"""
+    for pool in list(_POOL.values()):
+        entry = pool.pop(service_id, None)
+        if entry is not None:
+            await _close_quietly(entry[0])
+
+
+async def close_pooled_adapters() -> None:
+    """进程退出（或测试收尾）时统一关闭所有缓存连接。"""
+    for pool in list(_POOL.values()):
+        entries = list(pool.values())
+        pool.clear()
+        for adapter, _signature in entries:
+            await _close_quietly(adapter)
+    _POOL.clear()
 
 
 async def find_by_base_url(db: AsyncSession, base_url: str) -> ProviderService | None:
@@ -272,9 +344,18 @@ def list_model_options(rows: list[ProviderService], modality: str | None = None)
 
 
 async def resolve_model(
-    db: AsyncSession, model_key: str, expected_modality: str
+    db: AsyncSession,
+    model_key: str,
+    expected_modality: str,
+    *,
+    reuse_client: bool = False,
 ) -> ResolvedModel:
-    """把前端的 "service_id:model_name" 解析为可用的适配器。"""
+    """把前端的 "service_id:model_name" 解析为可用的适配器。
+
+    `reuse_client=True` 时走连接复用池（对话 / Agent 每轮复用同一条连接）；
+    默认仍是一次性适配器——任务执行那条链会在 finally 里 close，池化会误关
+    别人正在用的连接。
+    """
     if ":" not in model_key:
         raise AdapterError("模型参数格式不正确，请重新选择模型")
     sid_str, model_name = model_key.split(":", 1)
@@ -327,7 +408,7 @@ async def resolve_model(
 
     return ResolvedModel(
         service=row,
-        adapter=build_adapter(row),
+        adapter=await acquire_adapter(row) if reuse_client else build_adapter(row),
         model_name=model_name,
         modality=spec.modality,
         label=spec.label or model_name,

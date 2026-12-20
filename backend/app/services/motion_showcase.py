@@ -37,13 +37,44 @@ def font(size, bold=False):
     return ImageFont.truetype(str(FONTS / f"NotoSansCJKsc-{weight}.otf"), size)
 
 
-def txt(draw, xy, value, size, color, bold=False, anchor=None):
-    draw.text(xy, value, fill=color, font=font(size, bold), anchor=anchor)
+@lru_cache(maxsize=512)
+def _text_sprite(value: str, size: int, color: str, bold: bool, anchor: str):
+    """把一段文字渲染成透明小图并缓存。
+
+    每帧直接 draw.text 时，PIL 每次都要重新排版 + 光栅化（240 帧实测占 2–3 ms/帧）。
+    文字内容在一条片子里就那么几句，渲染一次贴上去只要几十分之一毫秒。
+    """
+    face = font(size, bold)
+    left, top, right, bottom = face.getbbox(value, anchor=anchor or "la")
+    sprite = Image.new("RGBA", (max(1, right - left), max(1, bottom - top)), (0, 0, 0, 0))
+    ImageDraw.Draw(sprite).text((-left, -top), value, font=face, fill=color, anchor="la")
+    return sprite, left, top
 
 
-def headline(draw, xy, text, size, color):
-    width = draw.textlength(text, font=font(size, True))
-    txt(draw, xy, text, min(size, max(24, int(size * 510 / max(width, 1)))), color, True)
+def txt(im, xy, value, size, color, bold=False, anchor=None):
+    sprite, dx, dy = _text_sprite(str(value), int(size), str(color), bool(bold), anchor or "")
+    im.paste(sprite, (int(xy[0] + dx), int(xy[1] + dy)), sprite)
+
+
+@lru_cache(maxsize=512)
+def _text_length(value: str, size: int, bold: bool) -> float:
+    return font(size, bold).getlength(value)
+
+
+def _keyed(layer: Image.Image):
+    """把「纯不透明」的图形拆成 RGB + 1 位遮罩。
+
+    `line()` / `polygon()` 画出来的像素 alpha 只有 0 或 255，量化成 1 位不会掉
+    抗锯齿（本来就没有），但 PIL 的 paste 会走快得多的分支：
+    610×450 的滑道图层从 0.8 ms 降到 0.2 ms。
+    """
+    mask = layer.getchannel("A").convert("1", dither=Image.Dither.NONE)
+    return layer.convert("RGB"), mask
+
+
+def headline(im, xy, text, size, color):
+    width = _text_length(str(text), int(size), True)
+    txt(im, xy, text, min(size, max(24, int(size * 510 / max(width, 1)))), color, True)
 
 
 def clamp(x):
@@ -80,15 +111,47 @@ def line(draw, points, color, size):
         draw.ellipse((x-r, y-r, x+r, y+r), fill=color)
 
 
-def water(t, spec):
+@lru_cache(maxsize=1)
+def _water_base():
+    """背景里完全不动的一层：渐变、太阳、远山。"""
     im = WATER_BG.copy()
     d = ImageDraw.Draw(im)
     d.ellipse((940, 70, 1086, 216), fill="#ffdc75")
+    d.polygon(
+        [(0, 480), (232, 352), (400, 441), (600, 314), (895, 446), (W, 341), (W, H), (0, H)],
+        fill="#228eae",
+    )
+    return im
+
+
+@lru_cache(maxsize=1)
+def _water_slide_layer():
+    """滑道是静止的：四条带圆头的粗线每帧重画约 12 ms（PIL 逐关节画圆）。"""
+    points = SLIDE[:-5]
+    pad = 42
+    ox = int(min(x for x, _ in points)) - pad
+    oy = int(min(y for _, y in points)) - pad
+    width = int(max(x for x, _ in points)) + pad - ox
+    height = int(max(y for _, y in points)) + pad - oy
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    local = [(x - ox, y - oy) for x, y in points]
+    line(d, local, "#086f9e", 76)
+    line(d, [(x, y - 10) for x, y in local], "#fff1d5", 62)
+    line(d, [(x, y - 10) for x, y in local], "#ff9359", 43)
+    line(d, [(x, y - 22) for x, y in local], "#ffb379", 6)
+    rgb, mask = _keyed(layer)
+    return rgb, mask, ox, oy
+
+
+def water(t, spec):
+    im = _water_base().copy()
+    d = ImageDraw.Draw(im)
+    active_slide = SLIDE[:-5]
     for n in range(5):
         x = (110 + n * 275 + t * (9 + n)) % (W + 210) - 90
         y = 108 + (n % 3) * 45
         d.rounded_rectangle((x, y, x+145, y+13), radius=7, fill="#9fe8f4")
-    d.polygon([(0, 480), (232, 352), (400, 441), (600, 314), (895, 446), (W, 341), (W,H), (0,H)], fill="#228eae")
     for i, color in enumerate(("#20acd0", "#158bbb", "#127cae", "#1171a3")):
         base = 470 + i * 58
         wave_points = [(x, base + 13 * math.sin(x / 105 + t * (1.9 + i * .18) + i)) for x in range(0, W + 9, 8)]
@@ -99,11 +162,8 @@ def water(t, spec):
         d.rounded_rectangle((x,y,x+18+n%4*8,y+3), radius=2, fill="#62d4d8")
     d.line((697, 282, 697, 522), "#eafaea", width=9)
     d.line((915, 339, 915, 544), "#d6f2eb", width=9)
-    active_slide = SLIDE[:-5]
-    line(d, active_slide, "#086f9e", 76)
-    line(d, [(x, y-10) for x, y in active_slide], "#fff1d5", 62)
-    line(d, [(x, y-10) for x, y in active_slide], "#ff9359", 43)
-    line(d, [(x, y-22) for x, y in active_slide], "#ffb379", 6)
+    rgb, mask, ox, oy = _water_slide_layer()
+    im.paste(rgb, (ox, oy), mask)
     if 1.25 <= t <= 6.0:
         q = clamp((t-1.25)/4.25)
         x,y = active_slide[int((len(active_slide)-1)*q**1.47)]
@@ -118,59 +178,39 @@ def water(t, spec):
             r = max(2, round(10*scale*(1-splash*.62)))
             d.ellipse((x-r,y-r,x+r,y+r), fill="#d5fff3")
     d.rounded_rectangle((68, 74, 261, 114), 18, fill="#fff3d6")
-    txt(d, (165,94), "SUMMER  /  01", 20, "#134572", True, "mm")
+    txt(im, (165,94), "SUMMER  /  01", 20, "#134572", True, "mm")
     if t < 6.8:
         x = 70 + 30 * (1-ease(t/.65))
-        headline(d,(x,164),spec.title or "夏日水上乐园",63,"#fff9e9")
-        txt(d,(x,255),"一路滑进夏天",40,"#dbfffb",True)
-        txt(d,(x,323),"滑道 · 水花 · 清凉时光",24,"#f0ffff")
+        headline(im,(x,164),spec.title or "夏日水上乐园",63,"#fff9e9")
+        txt(im,(x,255),"一路滑进夏天",40,"#dbfffb",True)
+        txt(im,(x,323),"滑道 · 水花 · 清凉时光",24,"#f0ffff")
     else:
         y = 163 + 27 * (1-ease((t-6.8)/.52))
-        headline(d,(69,y),spec.closing_title or "今天，去玩水！",63,"#fff9e9")
+        headline(im,(69,y),spec.closing_title or "今天，去玩水！",63,"#fff9e9")
         d.rounded_rectangle((70,y+113,290,y+169),26,fill="#ffdb76")
-        txt(d,(180,y+140),"约上朋友出发",24,"#12436b",True,"mm")
+        txt(im,(180,y+140),"约上朋友出发",24,"#12436b",True,"mm")
     d.line((70,663,1210,663), "#b2edf0", width=1)
-    txt(d,(70,674),"WATER PARK  /  THE SPLASH CUT",15,"#ebfffa")
+    txt(im,(70,674),"WATER PARK  /  THE SPLASH CUT",15,"#ebfffa")
     return im
 
 
-def pen(t, spec):
+@lru_cache(maxsize=1)
+def _pen_base():
+    """纸张、横线、页眉这些静止层（每帧重画 15 条线 + 两行字，纯属浪费）。"""
     im = PEN_BG.copy()
     d = ImageDraw.Draw(im)
     for n in range(15):
         y = 63+n*47
         d.line((42,y,1234,y), "#e6e0d5", width=1)
     d.line((53,57,53,661),"#d8c9b1",1)
-    txt(d,(80,69),"STATIONERY STUDIO     /     02",17,"#6e6151",True)
+    txt(im,(80,69),"STATIONERY STUDIO     /     02",17,"#6e6151",True)
     d.line((78,111,1202,111),"#bdb0a0",1)
-    intro = t < 3.1
-    middle = 3.1 <= t < 7.2
-    heading, sub = (
-        (spec.title or "中性笔", "让灵感落在纸上") if intro else
-        ("落笔，有迹", "随手写下今天的灵感") if middle else
-        (spec.closing_title or "写下下一笔", "笔记、涂写与日常记录")
-    )
-    beat_start = 0 if intro else 3.1 if middle else 7.2
-    y = 171 + 22*(1-ease((t-beat_start)/.45))
-    headline(d,(80,y),heading,70,"#242331")
-    txt(d,(85,y+111),sub,27,"#665a50")
-    d.rounded_rectangle((83,y+172,246,y+212),20,fill="#29273a")
-    txt(d,(164,y+191),"GEL INK PEN",16,"#fff4df",True,"mm")
-    shift = 45 * (1-ease(t/.8))
-    cx,cy = 951 + shift, 360 + 12*math.sin(t*1.18)
-    tilt = 28+5*math.cos(t*1.9) if intro else -153 if middle else 32+3*math.sin(t)
-    if t > 3.25:
-        strokes = [(515+570*q,566+37*math.sin(q*math.tau*2.7)*(1-.55*q)-32*q) for q in np.linspace(0,1,190)]
-        length = int(ease((t-3.28)/3.1)*(len(strokes)-1))
-        if length > 1:
-            line(d,strokes[:length+1],"#293247",5)
-        if middle:
-            angle = math.radians(tilt)
-            x0,y0 = strokes[length]
-            cx = x0 - (282*math.cos(angle) - 2*math.sin(angle))
-            cy = y0 - (-282*math.sin(angle) - 2*math.cos(angle))
-    elif middle:
-        cx,cy = 775,429
+    return im
+
+
+@lru_cache(maxsize=1)
+def _pen_body():
+    """笔身（未旋转）。以前每帧重建这份 660×176 的图形再旋转。"""
     pen_item = Image.new("RGBA",(660,176))
     p = ImageDraw.Draw(pen_item)
     p.rounded_rectangle((24,75,606,137),30,fill=(97,72,62,36))
@@ -183,19 +223,114 @@ def pen(t, spec):
     p.polygon([(555,69),(589,78),(589,96),(555,105)],fill="#b0adb0")
     p.polygon([(589,78),(612,86),(589,95)],fill="#423c4c")
     p.rounded_rectangle((23,73,55,102),10,fill="#323349")
-    txt(p,(297,80),"G E L",11,"#ded4b9")
-    pen_item = pen_item.rotate(tilt, resample=Image.Resampling.BICUBIC, expand=True)
+    txt(pen_item,(297,80),"G E L",11,"#ded4b9")
+    return pen_item
+
+
+@lru_cache(maxsize=32)
+def _pen_rotated(angle: int):
+    """按整数角度缓存旋转结果：倾斜角在一条片子里只有十几种取值。
+
+    直接 `rotate` 一次实测 11 ms（BICUBIC + expand），240 帧就是 2.6 秒，
+    是这条模板最大的一笔开销。
+    """
+    return _pen_body().rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
+
+
+@lru_cache(maxsize=1)
+def _pen_stroke():
+    """笔迹整条路径的透明图层；每帧按进度裁出前缀贴上去。"""
+    strokes = [(515+570*q,566+37*math.sin(q*math.tau*2.7)*(1-.55*q)-32*q) for q in np.linspace(0,1,190)]
+    pad = 8
+    ox = int(min(x for x, _ in strokes)) - pad
+    oy = int(min(y for _, y in strokes)) - pad
+    width = int(max(x for x, _ in strokes)) + pad - ox
+    height = int(max(y for _, y in strokes)) + pad - oy
+    layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    line(ImageDraw.Draw(layer), [(x - ox, y - oy) for x, y in strokes], "#293247", 5)
+    rgb, mask = _keyed(layer)
+    return rgb, mask, ox, oy, strokes
+
+
+def pen(t, spec):
+    im = _pen_base().copy()
+    intro = t < 3.1
+    middle = 3.1 <= t < 7.2
+    heading, sub = (
+        (spec.title or "中性笔", "让灵感落在纸上") if intro else
+        ("落笔，有迹", "随手写下今天的灵感") if middle else
+        (spec.closing_title or "写下下一笔", "笔记、涂写与日常记录")
+    )
+    beat_start = 0 if intro else 3.1 if middle else 7.2
+    y = 171 + 22*(1-ease((t-beat_start)/.45))
+    headline(im,(80,y),heading,70,"#242331")
+    txt(im,(85,y+111),sub,27,"#665a50")
+    d = ImageDraw.Draw(im)
+    d.rounded_rectangle((83,y+172,246,y+212),20,fill="#29273a")
+    txt(im,(164,y+191),"GEL INK PEN",16,"#fff4df",True,"mm")
+    shift = 45 * (1-ease(t/.8))
+    cx,cy = 951 + shift, 360 + 12*math.sin(t*1.18)
+    tilt = 28+5*math.cos(t*1.9) if intro else -153 if middle else 32+3*math.sin(t)
+    strokes = _pen_stroke()[4]
+    if t > 3.25:
+        length = int(ease((t-3.28)/3.1)*(len(strokes)-1))
+        if length > 1:
+            rgb, mask, ox, oy, _ = _pen_stroke()
+            cut = max(1, min(rgb.width, int(strokes[length][0] + 6 - ox)))
+            im.paste(rgb.crop((0, 0, cut, rgb.height)), (ox, oy), mask.crop((0, 0, cut, rgb.height)))
+        if middle:
+            angle = math.radians(tilt)
+            x0,y0 = strokes[length]
+            cx = x0 - (282*math.cos(angle) - 2*math.sin(angle))
+            cy = y0 - (-282*math.sin(angle) - 2*math.cos(angle))
+    elif middle:
+        cx,cy = 775,429
+    pen_item = _pen_rotated(int(round(tilt)))
     im.paste(pen_item,(round(cx-pen_item.width/2),round(cy-pen_item.height/2)),pen_item)
     d = ImageDraw.Draw(im)
     d.line((78,647,1202,647),"#bdb0a0",1)
-    txt(d,(79,657),"PAPER  /  INK  /  IDEAS",16,"#5a5047")
+    txt(im,(79,657),"PAPER  /  INK  /  IDEAS",16,"#5a5047")
     return im
 
 
+_RIDGES = (
+    (332, 67, .025, "#71828b", 3.1),
+    (388, 69, .045, "#566f77", 1.0),
+    (449, 56, .075, "#3e6065", 1.8),
+    (494, 36, .080, "#315852", 3.7),
+)
+
+
 def ridge(draw, t, level, amp, rate, color, seed):
+    """山脊由两条不同波长的正弦叠成，**不能**当成整体水平平移去缓存。
+
+    第一项随 t 平移 179·rate·t 像素、第二项只平移 73·rate·t——两者速度不同，
+    做成「预渲染图层 + 平移」会把山形画歪（实测天际线差到 16 px）。
+    好在这条路径本身不贵（4 条多边形约 0.3 ms/帧），逐帧现算即可。
+    """
     offset = t*rate
     points = [(x, level+amp*math.sin(x/179+offset+seed)+amp*.41*math.sin(x/73+seed*2.3)) for x in range(0,W+12,12)]
     draw.polygon(points+[(W,H),(0,H)],fill=color)
+
+
+@lru_cache(maxsize=1)
+@lru_cache(maxsize=1)
+def _town_houses():
+    """六栋房子整体随 t 向右平移 6t 像素，合成一张图层贴。"""
+    houses = ((565, 456, .83), (640, 477, 1.05), (748, 461, .91),
+              (827, 481, 1.0), (941, 450, .72), (1004, 468, .81))
+    left, top = 520, 400
+    layer = Image.new("RGBA", (540, 120), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for i, (hx, hy, s) in enumerate(houses):
+        x, y = hx - left, hy - top
+        d.rectangle((x-28*s, y-27*s, x+28*s, y+21*s), fill="#ddc09d")
+        d.polygon([(x-37*s, y-26*s), (x, y-57*s), (x+37*s, y-26*s)],
+                  fill=("#703d3d" if i % 2 else "#854f41"))
+        d.rectangle((x+7*s, y-13*s, x+17*s, y-2*s), fill="#ffdc91")
+        d.rectangle((x-8*s, y+1*s, x+1*s, y+20*s), fill="#584b4b")
+    rgb, mask = _keyed(layer)
+    return rgb, mask, left, top
 
 
 def town(t, spec):
@@ -207,10 +342,8 @@ def town(t, spec):
         x = (225 + i*209 + t*(8+i*.6))%(W+140)-50
         y = 192+i%3*38
         d.rounded_rectangle((x,y,x+130+i%2*48,y+9),5,fill="#c4afa2")
-    ridge(d,t,332,67,.025,"#71828b",3.1)
-    ridge(d,t,388,69,.045,"#566f77",1.0)
-    ridge(d,t,449,56,.075,"#3e6065",1.8)
-    ridge(d,t,494,36,.080,"#315852",3.7)
+    for level, amp, rate, color, seed in _RIDGES:
+        ridge(d, t, level, amp, rate, color, seed)
     for x,y,s in TREES:
         x = (x+14*t)%(W+60)-30
         d.polygon([(x,y-43*s),(x-11*s,y),(x+12*s,y)],fill="#335855")
@@ -225,34 +358,28 @@ def town(t, spec):
         q = (n/8+t*.105)%1
         x,y = river[int(q*(len(river)-1))]
         d.line((x-q*42,y,x+q*42,y),fill="#a8b9ac",width=2)
-    for i, (hx,hy,s) in enumerate(((565,456,.83),(640,477,1.05),(748,461,.91),(827,481,1.0),(941,450,.72),(1004,468,.81))):
-        x = hx + 6*t
-        d.rectangle((x-28*s,hy-27*s,x+28*s,hy+21*s),fill="#ddc09d")
-        d.polygon([(x-37*s,hy-26*s),(x,hy-57*s),(x+37*s,hy-26*s)],fill=("#703d3d" if i%2 else "#854f41"))
-        d.rectangle((x+7*s,hy-13*s,x+17*s,hy-2*s),fill="#ffdc91")
-        d.rectangle((x-8*s,hy+1*s,x+1*s,hy+20*s),fill="#584b4b")
-    mist = Image.new("RGBA",(W,H))
-    m = ImageDraw.Draw(mist)
+    rgb, mask, left, top = _town_houses()
+    im.paste(rgb, (round(left + 6 * t), top), mask)
+    d = ImageDraw.Draw(im, "RGBA")
     for k in range(7):
         x = (k*333+28*t)%(W+330)-200
         y = 394+k%4*26
-        m.ellipse((x,y,x+420,y+17+k%2*5),fill=(251,219,184,28-k*2))
-    im = Image.alpha_composite(im.convert("RGBA"),mist).convert("RGB")
+        d.ellipse((x,y,x+420,y+17+k%2*5),fill=(251,219,184,28-k*2))
     d = ImageDraw.Draw(im)
     for i in range(5):
         x = 837-i*46-t*(13+i)
         y = 239+(i%2*16)+8*math.sin(t*.94+i)
         d.arc((x-14,y-6,x,y+7),195,344,"#324b61",2)
         d.arc((x,y-6,x+14,y+7),195,344,"#324b61",2)
-    txt(d,(72,67),"RURAL STUDIES    /    03",17,"#fff3d9",True)
+    txt(im,(72,67),"RURAL STUDIES    /    03",17,"#fff3d9",True)
     title = (spec.title or "小镇醒来") if t < 6.65 else (spec.closing_title or "沿河，慢一点")
     subtitle = "晨光穿过山脊" if t < 6.65 else "乡野的一天，由此开始"
     transition = t if t<6.65 else t-6.65
     x = 72 + 23*(1-ease(transition/.62))
-    headline(d,(x,139),title,66,"#fff5df")
-    txt(d,(x,236),subtitle,26,"#fff1d8")
+    headline(im,(x,139),title,66,"#fff5df")
+    txt(im,(x,236),subtitle,26,"#fff1d8")
     d.line((72,646,1205,646),"#a9b99e",1)
-    txt(d,(73,660),"MORNING LIGHT  /  A RIVERSIDE VILLAGE",15,"#fff1d8")
+    txt(im,(73,660),"MORNING LIGHT  /  A RIVERSIDE VILLAGE",15,"#fff1d8")
     return im
 
 

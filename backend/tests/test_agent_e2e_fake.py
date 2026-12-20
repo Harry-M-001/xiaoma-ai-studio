@@ -222,7 +222,7 @@ def _install_model(policy) -> tuple[FakeAdapter, object]:
     adapter = FakeAdapter(policy)
     original = agent_runner.resolve_brain
 
-    async def fake_resolve(db, session):
+    async def fake_resolve(db, session, reuse_client=False):
         return adapter, "fake", "Fake"
 
     agent_runner.resolve_brain = fake_resolve

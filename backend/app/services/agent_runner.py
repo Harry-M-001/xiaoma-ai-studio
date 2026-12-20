@@ -421,10 +421,12 @@ async def add_step(db: AsyncSession, session_id: int, **kw: Any) -> AgentStep:
 # ============================================================ 模型
 
 
-async def resolve_brain(db: AsyncSession, session: AgentSession):
+async def resolve_brain(db: AsyncSession, session: AgentSession, *, reuse_client: bool = False):
     """返回 (adapter, model_name, label)。会话没指定就挑第一个可用的文本模型。"""
     if session.model_key:
-        resolved = await provider_store.resolve_model(db, session.model_key, "text")
+        resolved = await provider_store.resolve_model(
+            db, session.model_key, "text", reuse_client=reuse_client
+        )
         return resolved.adapter, resolved.model_name, resolved.label
     rows = await provider_store.list_services(db)
     option = next(iter(provider_store.list_model_options(rows, "text")), None)
@@ -432,7 +434,9 @@ async def resolve_brain(db: AsyncSession, session: AgentSession):
         raise AdapterError(
             "还没有可用的文本模型。到「模型服务」接入一个（支持工具调用的模型最好，如 DeepSeek / GPT / Claude）。"
         )
-    resolved = await provider_store.resolve_model(db, option.key, "text")
+    resolved = await provider_store.resolve_model(
+        db, option.key, "text", reuse_client=reuse_client
+    )
     return resolved.adapter, resolved.model_name, resolved.label
 
 
@@ -465,7 +469,7 @@ async def run_loop(
     - `kickoff`：这次请求开头要追加的一句「续跑提示」（只在本请求里，不落库）。
     - `cancel`：目标模式下的停止信号，在每轮开头与每次工具执行前检查。
     """
-    adapter, model_name, label = await resolve_brain(db, session)
+    adapter, model_name, label = await resolve_brain(db, session, reuse_client=True)
     project = await project_of(db, session)
     ctx = ToolContext(db=db, session=session, model_key=session.model_key, agent_project=project)
     # 让「等任务」这类阻塞工具也能被 /goal 的停止按钮打断
@@ -722,10 +726,8 @@ async def run_loop(
                 "rounds": rounds, "toolCalls": tool_calls_seen,
                 "writeCalls": write_calls_seen}
     finally:
-        try:
-            await adapter.close()
-        except Exception:  # noqa: BLE001
-            pass
+        # 适配器来自连接池，留给下一轮消息复用；进程退出时统一关闭（见 main lifespan）
+        pass
 
 
 async def send(

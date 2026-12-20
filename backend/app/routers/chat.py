@@ -77,7 +77,10 @@ async def chat_stream(payload: ChatRequest) -> StreamingResponse:
         label = payload.model_key
         try:
             async with SessionLocal() as db:
-                resolved = await provider_store.resolve_model(db, payload.model_key, "text")
+                # 复用进程级连接池：每轮都新建客户端就要重新握手 TCP + TLS
+                resolved = await provider_store.resolve_model(
+                    db, payload.model_key, "text", reuse_client=True
+                )
                 model_name = resolved.model_name
                 label = resolved.label
                 adapter = resolved.adapter
@@ -116,7 +119,7 @@ async def chat_stream(payload: ChatRequest) -> StreamingResponse:
             ):
                 collected.append(piece)
                 yield _sse({"type": "delta", "text": piece})
-            await adapter.close()
+            # 不 close：连接留在池里给下一轮用（进程退出时统一关）
 
             answer = "".join(collected)
             async with SessionLocal() as db:

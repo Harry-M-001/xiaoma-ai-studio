@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from app.database import SessionLocal
 from app.deps import require_auth
@@ -125,6 +126,37 @@ def _aggregate_status(tasks: list[Task]) -> dict:
         }
 
     return {"status": "completed", "progress": 100, "error": None}
+
+
+def _slim_asset_view(view: dict) -> dict:
+    """去掉与其它字段重复 / 为空的展示字段（前端本来就有同样的兜底）。
+
+    `label` 在非分镜节点上就等于资产名、`title` 也常等于资产名；`category` 与
+    `duration` 大多是空。状态是 2.5 秒一次的轮询，2000 个产物里这些重复字段
+    就是几十 KB。前端读的是 `a.label || a.name` / `a.title || a.name`，所以
+    省掉不影响展示（契约里的必需字段 `id/url/kind/name` 一个没动）。
+    """
+    name = view.get("name") or ""
+    slim = {
+        "id": view.get("id"),
+        "url": view.get("url"),
+        "kind": view.get("kind"),
+        "name": name,
+        "category": view.get("category") or "",
+    }
+    label = view.get("label") or ""
+    if label and label != name:
+        slim["label"] = label
+    title = view.get("title") or ""
+    if title and title != name:
+        slim["title"] = title
+    key = view.get("candidateKey") or ""
+    if key:
+        slim["candidateKey"] = key
+    duration = view.get("duration")
+    if duration is not None:
+        slim["duration"] = duration
+    return slim
 
 
 @router.get("/{project_id}")
@@ -420,6 +452,13 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
     """
     project = await db.get(Project, project_id)
     doc = json.loads(project.canvas_json) if project and project.canvas_json else {}
+    # 同一次请求里每个任务的 params_json 只解析一次：2000 条任务以前要 json.loads
+    # 四五千次（分组 / 版本 / 资产视图各读一遍），全在一个 2.5 秒一次的轮询里。
+    params_cache: dict[int, dict] = {}
+
+    def params_of(task: Task) -> dict:
+        return canvas_runner.read_task_params(task, params_cache)
+
     pins = {
         str(n.get("id")): canvas_runner.version_pin_of(n)
         for n in doc.get("nodes", [])
@@ -428,6 +467,17 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
 
     rows = await db.execute(
         select(Task)
+        # 轮询只要状态与参数，不必把 prompt / error 之外的大字段都搬回内存
+        .options(
+            load_only(
+                Task.id,
+                Task.status,
+                Task.progress,
+                Task.error,
+                Task.canvas_node_id,
+                Task.params_json,
+            )
+        )
         .where(Task.canvas_project_id == project_id)
         .order_by(Task.id.desc())
         .limit(_MAX_STATUS_TASKS)
@@ -452,16 +502,18 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
     node_batch: dict[str, list[Task]] = {}
     for nid, tasks in tasks_by_node.items():
         latest = tasks[0]
-        groups = canvas_runner.group_versions(tasks)
+        groups = canvas_runner.group_versions(tasks, params_cache)
         pin = pins.get(nid)
         chosen = canvas_runner.pick_version(groups, pin)
         # 一版 = 一次运行；节点状态里的「产物」永远指当前那一版。
         # 逐镜节点是唯一的例外：按镜补跑会不断累积候选，节点面板要把**全部候选**
         # 按镜号摆出来（不按定稿收缩）——否则用户没法比较、也没法改选。
-        shot_scoped = any(canvas_runner.read_task_params(t).get("shot_no") for t in tasks)
+        shot_scoped = any(params_of(t).get("shot_no") for t in tasks)
         if shot_scoped:
             # 状态看「每镜最新那条」：旧的一次失败不该把整个节点永久标成失败
-            status_tasks = canvas_runner.merge_shot_tasks(tasks, str(pin or "").strip())
+            status_tasks = canvas_runner.merge_shot_tasks(
+                tasks, str(pin or "").strip(), cache=params_cache
+            )
             # 产物看候选：每镜最多列 _STATUS_SHOT_CANDIDATES 条（新的在前），
             # 全部候选去工作台看——状态是 2–3 秒一次的轮询，不该背着几十条历史候选
             display_tasks: list[Task] = []
@@ -470,12 +522,12 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
                 tasks,
                 key=lambda t: (
                     canvas_runner.shot_sort_key(
-                        str(canvas_runner.read_task_params(t).get("shot_no") or "")
+                        str(params_of(t).get("shot_no") or "")
                     ),
                     -t.id,
                 ),
             ):
-                shot = str(canvas_runner.read_task_params(t).get("shot_no") or "")
+                shot = str(params_of(t).get("shot_no") or "")
                 if listed.get(shot, 0) >= _STATUS_SHOT_CANDIDATES:
                     continue
                 listed[shot] = listed.get(shot, 0) + 1
@@ -489,7 +541,7 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
             **_aggregate_status(status_tasks),
             "assetId": None,
             "taskCount": len(status_tasks),
-            "injectedNames": canvas_runner.read_task_params(latest).get("injected_names") or [],
+            "injectedNames": params_of(latest).get("injected_names") or [],
             # 版本：第 N 版 / 共 M 版；`versionLatest` 为 false 时前端要标出「不是最新」
             "versionIndex": chosen["index"] if chosen else 0,
             "versionTotal": chosen["total"] if chosen else 0,
@@ -503,12 +555,12 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
         # 逐镜节点的批次已是镜号顺序（见 merge_shot_tasks），不能再按 id 排——
         # 补跑出来的第 7 镜 id 最大，按 id 排会跑到最后一格。
         batch = node_batch[nid]
-        shot_scoped = bool(batch) and bool(canvas_runner.read_task_params(batch[0]).get("shot_no"))
+        shot_scoped = bool(batch) and bool(params_of(batch[0]).get("shot_no"))
         ordered_tasks = batch if shot_scoped else sorted(batch, key=lambda x: x.id)
         views: list[dict] = []
         doc_asset: Asset | None = None
         for t in ordered_tasks:
-            tparams = canvas_runner.read_task_params(t)
+            tparams = params_of(t)
             for a in asset_by_task.get(t.id, []):
                 views.append(canvas_runner.asset_view(a, tparams))
                 if doc_asset is None and a.kind == "document":
@@ -520,7 +572,7 @@ async def canvas_status(project_id: int, db: AsyncSession = Depends(get_db)) -> 
         st["assetKind"] = first["kind"]
         st["assetUrl"] = first["url"]
         st["assetName"] = first["name"]
-        st["assets"] = views
+        st["assets"] = [_slim_asset_view(v) for v in views]
         if doc_asset is not None and st["status"] == "completed":
             st["text"] = _read_text_preview(doc_asset.filename)
     return {"nodes": node_status}

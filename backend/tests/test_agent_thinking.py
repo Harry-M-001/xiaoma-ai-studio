@@ -135,7 +135,7 @@ def test_the_runner_continues_when_the_model_only_announces_the_next_step():
 
     adapter = FakeAdapter()
 
-    async def fake_resolve(db, session):
+    async def fake_resolve(db, session, reuse_client=False):
         return adapter, "fake-model", "Fake"
 
     async def case():
@@ -210,7 +210,7 @@ def test_spec_mode_blocks_write_tools_and_says_why():
 
     adapter = FakeAdapter()
 
-    async def fake_resolve(db, session):
+    async def fake_resolve(db, session, reuse_client=False):
         return adapter, "fake-model", "Fake"
 
     async def case():
@@ -332,7 +332,7 @@ def test_repeated_read_calls_are_blocked_and_max_rounds_leaves_a_visible_note():
         async def close(self):
             pass
 
-    async def fake_resolve(db, session):
+    async def fake_resolve(db, session, reuse_client=False):
         return FakeAdapter(), "fake-model", "Fake"
 
     async def case():
@@ -407,7 +407,7 @@ def test_run_loop_separates_write_calls_from_read_checks():
 
     adapter = FakeAdapter()
 
-    async def fake_resolve(db, session):
+    async def fake_resolve(db, session, reuse_client=False):
         return adapter, "fake-model", "Fake"
 
     async def case():

@@ -102,13 +102,26 @@ def _topo_order(nodes: list[dict], edges: list[dict]) -> list[str]:
     return order
 
 
-def read_task_params(task: Task) -> dict:
-    """容错读 params_json（历史任务可能有脏数据）。"""
+def read_task_params(task: Task, cache: dict[int, dict] | None = None) -> dict:
+    """容错读 params_json（历史任务可能有脏数据）。
+
+    `cache`：同一次请求里一个任务会被读好几遍（分组、版本、资产视图各一次），
+    画布状态轮询在 2000 条任务上就是几千次 `json.loads`。传一个 dict 进来即可
+    在同一次请求内复用解析结果（键是任务 id，不跨请求）。
+    """
+    if cache is not None:
+        hit = cache.get(task.id)
+        if hit is not None:
+            return hit
     try:
         data = json.loads(task.params_json or "{}")
     except (TypeError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    if cache is not None:
+        cache[task.id] = data
+    return data
 
 
 def _new_batch_id(node: dict) -> str:
@@ -159,7 +172,7 @@ def asset_view(asset: Asset, params: dict | None = None) -> dict:
     }
 
 
-def version_key_of(task: Task) -> str:
+def version_key_of(task: Task, cache: dict[int, dict] | None = None) -> str:
     """这个任务属于哪一版。
 
     「一版」= 一次运行派出的那批任务，它们带着同一个 `asset_batch`。所以版本的身份
@@ -170,11 +183,11 @@ def version_key_of(task: Task) -> str:
     每个任务自成一版：那正是它们本来的样子（一个任务 = 一次生成），
     回填反而会凭空编造出「哪些任务属于同一次运行」这个我们并不知道的事实。
     """
-    batch = read_task_params(task).get("asset_batch")
+    batch = read_task_params(task, cache).get("asset_batch")
     return str(batch) if batch else f"t{task.id}"
 
 
-def group_versions(tasks: list[Task]) -> list[dict]:
+def group_versions(tasks: list[Task], cache: dict[int, dict] | None = None) -> list[dict]:
     """把某个节点的历史任务按版本分组，**最新的在前**。
 
     入参要求按 `Task.id` 倒序（调用方查库时就是这个顺序）：这样「第一次出现的批次」
@@ -185,7 +198,7 @@ def group_versions(tasks: list[Task]) -> list[dict]:
     """
     groups: dict[str, dict] = {}
     for t in tasks:
-        key = version_key_of(t)
+        key = version_key_of(t, cache)
         g = groups.get(key)
         if g is None:
             g = {"key": key, "tasks": []}
@@ -400,13 +413,16 @@ async def _latest_task_assets(
     return apply_picks(assets, {a.id: keys.get(a.task_id or 0, "") for a in assets}, picks)
 
 
-def _shot_no_of(task: Task) -> str:
+def _shot_no_of(task: Task, cache: dict[int, dict] | None = None) -> str:
     """任务对应的镜号；不是逐镜任务就是空串。"""
-    return str(read_task_params(task).get("shot_no") or "").strip()
+    return str(read_task_params(task, cache).get("shot_no") or "").strip()
 
 
 def merge_shot_tasks(
-    tasks: list[Task], pin: str = "", pick_task: dict[str, int] | None = None
+    tasks: list[Task],
+    pin: str = "",
+    pick_task: dict[str, int] | None = None,
+    cache: dict[int, dict] | None = None,
 ) -> list[Task]:
     """逐镜节点：**每一镜取它自己最新的一版**，按镜号顺序拼起来。
 
@@ -428,7 +444,7 @@ def merge_shot_tasks(
     """
     by_shot: dict[str, list[Task]] = {}
     for t in tasks:  # 调用方按 id 倒序给进来，所以每组第一项就是最新那条
-        shot = _shot_no_of(t)
+        shot = _shot_no_of(t, cache)
         if not shot:
             continue
         by_shot.setdefault(shot, []).append(t)
@@ -437,7 +453,7 @@ def merge_shot_tasks(
     merged: list[Task] = []
     for shot in sorted(by_shot, key=shot_sort_key):
         candidates = by_shot[shot]
-        pinned = [t for t in candidates if pin and version_key_of(t) == pin]
+        pinned = [t for t in candidates if pin and version_key_of(t, cache) == pin]
         if pinned:
             # 钉住的那一版里有这一镜 → 以它为准，定稿只在它内部生效
             merged.extend(pinned)
@@ -446,9 +462,9 @@ def merge_shot_tasks(
         chosen = next((t for t in candidates if wanted and t.id == wanted), None)
         if chosen is None:
             chosen = candidates[0]
-        batch = version_key_of(chosen)
+        batch = version_key_of(chosen, cache)
         # 同一镜同一批可能不止一个任务（一镜多张 / 失败后重新生成的那条），要一起收
-        merged.extend(t for t in candidates if version_key_of(t) == batch)
+        merged.extend(t for t in candidates if version_key_of(t, cache) == batch)
     return merged
 
 
