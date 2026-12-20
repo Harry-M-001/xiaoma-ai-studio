@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>前端交互优化清单 · 借鉴自 LibTV（2026-12）</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --card:#fff; --ink:#15171c; --ink2:#4a5060; --ink3:#6e7585;
+    --line:#e3e6ef; --line2:#eef0f6; --brand:#5b4bdb; --brand-soft:#eeecff;
+    --ok:#0f7a52; --ok-soft:#e6f6ef; --warn:#9a5b00; --warn-soft:#fff4e2;
+    --no:#9b1c2c; --no-soft:#fdecee; --code:#f3f4f9;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:15px/1.75 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1040px;margin:0 auto;padding:36px 22px 72px}
+  header.hero{background:linear-gradient(135deg,#1d1a38,#3a2f88 58%,#5b4bdb);color:#fff;
+    border-radius:18px;padding:30px 32px 24px}
+  header.hero .kicker{font-size:12px;letter-spacing:.16em;text-transform:uppercase;opacity:.7}
+  header.hero h1{margin:8px 0 6px;font-size:27px;line-height:1.35}
+  header.hero p{margin:0;color:#ded9ff;font-size:14px}
+  header.hero .meta{margin-top:16px;display:flex;flex-wrap:wrap;gap:8px}
+  header.hero .meta span{background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.18);
+    padding:3px 10px;border-radius:999px;font-size:12.5px}
+  h2{font-size:20px;margin:40px 0 4px}
+  h3{font-size:16px;margin:22px 0 6px}
+  p{margin:8px 0}
+  .lede{color:var(--ink2);margin:2px 0 14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:13px;padding:18px 20px;margin:14px 0}
+  table{width:100%;border-collapse:collapse;font-size:13.6px;margin:10px 0}
+  thead th{background:#f0f1f8;text-align:left;font-weight:600;padding:9px 11px;border-bottom:1px solid var(--line)}
+  tbody td{padding:9px 11px;border-bottom:1px solid var(--line2);vertical-align:top}
+  tbody tr:last-child td{border-bottom:none}
+  tbody tr:nth-child(even){background:#fbfbfe}
+  .scroll{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:#fff}
+  code{background:var(--code);padding:1.5px 5px;border-radius:5px;font-size:12.6px;
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  pre{background:#1e2030;color:#e6e8f2;padding:12px 14px;border-radius:10px;overflow-x:auto;
+    font-size:12.6px;line-height:1.6;margin:10px 0}
+  pre code{background:none;padding:0;color:inherit}
+  a{color:var(--brand);text-decoration:none;border-bottom:1px solid rgba(91,75,219,.28)}
+  .tag{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .p0{background:var(--ok-soft);color:var(--ok);border:1px solid #c7e8d8}
+  .p1{background:var(--warn-soft);color:var(--warn);border:1px solid #f2dcb6}
+  .p2{background:#eef1f7;color:#4a5060;border:1px solid #dde1ea}
+  .newapi{background:#eaf2ff;color:#1b4fa8;border:1px solid #cfe0fb}
+  .noapi{background:#f3f4f7;color:#5b6070;border:1px solid #e2e4ea}
+  .item{background:#fff;border:1px solid var(--line);border-radius:14px;margin:18px 0;overflow:hidden}
+  .item > .head{display:flex;align-items:flex-start;gap:12px;padding:16px 20px 12px;border-bottom:1px solid var(--line2)}
+  .item > .head .no{flex:0 0 30px;height:30px;border-radius:9px;background:var(--brand-soft);color:var(--brand);
+    font-weight:700;display:flex;align-items:center;justify-content:center;font-size:14px}
+  .item > .head h3{margin:0;font-size:16.5px}
+  .item > .head .sub{color:var(--ink3);font-size:12.6px;margin-top:2px}
+  .item > .head .badges{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+  .item .body{padding:6px 20px 18px}
+  .blk{margin:12px 0}
+  .blk .lbl{font-size:12px;letter-spacing:.06em;color:var(--ink3);font-weight:600;text-transform:uppercase;margin-bottom:4px}
+  ul,ol{margin:6px 0 6px 20px;padding:0}
+  li{margin:4px 0}
+  .quote{border-left:3px solid #b9b1ff;background:#f7f5ff;padding:8px 12px;border-radius:0 8px 8px 0;
+    font-size:13.2px;color:#3c3568}
+  .ac{background:#f8fbf9;border:1px solid #d9ebdf;border-radius:10px;padding:10px 14px}
+  .ac .lbl{color:#2f6b4c}
+  .ac ul{margin-left:18px}
+  .ac li::marker{color:#4f9a72}
+  .kv{display:grid;grid-template-columns:96px 1fr;gap:4px 12px;font-size:13.6px}
+  .kv dt{color:var(--ink3)}
+  .kv dd{margin:0}
+  .note{font-size:12.8px;color:var(--ink3)}
+  .dep{display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+  .dep .node{background:#f3f4f8;border:1px solid var(--line);border-radius:8px;padding:4px 9px}
+  .dep .arrow{color:var(--ink3)}
+  hr{border:none;border-top:1px solid var(--line);margin:32px 0}
+  footer{margin-top:40px;padding-top:16px;border-top:1px solid var(--line);color:var(--ink3);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="kicker">Frontend Handoff · 交互优化清单</div>
+  <h1>从 LibTV 借 6 个交互，落到我们的页面</h1>
+  <p>每条都写到组件、状态、文案与验收口径。只描述改法，不含代码改动。</p>
+  <div class="meta">
+    <span>2026-12-20</span>
+    <span>依据：LibTV 调研报告</span>
+    <span>基线：v2.3.0</span>
+    <span>6 条 = 4 条 P0 + 1 条 P1 + 1 条 P2</span>
+  </div>
+</header>
+
+<h2>0 · 怎么读这份清单</h2>
+<div class="card">
+  <p><b>选取口径：</b>只挑「LibTV 已经把交互跑通、我们缺的是界面而不是模型能力、且能落到现有页面上」的点。凑数的、依赖外部数据源的、收益不清晰的都不进来。</p>
+  <p><b>没选的：</b></p>
+  <ul>
+    <li><b>灵感搜索</b>（一句话检索专业影视参考）——数据源是它自己的影视资料库，我们无从接入；退化成「搜图片」等于没有。若要做，正确形态是「运镜词表 + 本地参考帧库」，与本清单第 4 条的模板库同源，不单列。</li>
+    <li><b>多端接力</b>——并入第 5 条（移动端的三个动作本身就是「接力」），不单独列。</li>
+    <li><b>资产卡</b>——它是数据模型改造，前端部分只是「卡片编辑器 + 拖入画布」，作为第 4 条（模板槽位）的前置依赖在文中标注，不占条目。</li>
+  </ul>
+  <p><b>三条通用约定（每条都适用，后面不再重复）：</b></p>
+  <ul>
+    <li>弹窗一律用现成的 <code>Dialog</code>（带 Esc/焦点陷阱）或 <code>Modal</code>（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/components/Dialog.tsx">Dialog.tsx</a>、<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/components/common.tsx#L9">common.tsx#L9</a>），不自建遮罩。</li>
+    <li>所有异步失败都要落成一句人话 toast（<code>useToast</code>），<b>不留只有 console 的失败</b>；加载中用 <code>Spinner</code>，空态用 <code>Empty</code> 并写清「为什么空」。</li>
+    <li>移动端触摸目标 ≥ 44×44；<b>不做「点下去才知道不支持」的按钮</b>——能力不满足时整块不渲染或置灰并写明原因。</li>
+  </ul>
+</div>
+
+<h2>1 · 优先级与依赖</h2>
+<div class="scroll">
+<table>
+  <thead><tr><th style="width:34%">条目</th><th style="width:12%">优先级</th><th style="width:18%">后端依赖</th><th>前置</th></tr></thead>
+  <tbody>
+    <tr><td>① 成片区段条 + 选段重拍</td><td><span class="tag p0">P0</span></td><td><span class="tag newapi">新接口 1 个</span></td><td>无（复用已有 <code>api.runShot</code>）</td></tr>
+    <tr><td>② 停顿/气口自动剪</td><td><span class="tag p0">P0</span></td><td><span class="tag newapi">新接口 2 个</span></td><td>无</td></tr>
+    <tr><td>③ 大画布性能模式</td><td><span class="tag p0">P0</span></td><td><span class="tag noapi">不需要</span></td><td>无（纯前端）</td></tr>
+    <tr><td>④ 移动端「跑 / 审 / 改」轻页面</td><td><span class="tag p0">P0</span></td><td><span class="tag noapi">不需要</span></td><td>无（复用 tasks / shots / runNode）</td></tr>
+    <tr><td>⑤ 模板跟拍（参考视频 + 槽位）</td><td><span class="tag p1">P1</span></td><td><span class="tag newapi">新接口 2 个</span></td><td>资产卡（槽位来源）</td></tr>
+    <tr><td>⑥ 本地素材直连</td><td><span class="tag p2">P2</span></td><td><span class="tag newapi">新接口 4 个</span></td><td>媒体授权与白名单（安全评审）</td></tr>
+  </tbody>
+</table>
+</div>
+<div class="card">
+  <div class="dep">
+    <span class="node">资产卡（数据）</span><span class="arrow">→</span>
+    <span class="node">⑤ 模板槽位</span>
+    <span class="arrow" style="margin-left:14px">｜</span>
+    <span class="node">① 段条</span><span class="arrow">→</span><span class="node">段落↔镜号映射</span><span class="arrow">→</span><span class="node">runShot 补跑</span>
+    <span class="arrow" style="margin-left:14px">｜</span>
+    <span class="node">② 检测</span><span class="arrow">→</span><span class="node">人工勾选</span><span class="arrow">→</span><span class="node">新资产</span>
+  </div>
+  <p class="note" style="margin-bottom:0">③ 与 ④ 不依赖任何其它条目，可以和 ①② 并行开工。</p>
+</div>
+
+<!-- ================= 1 ================= -->
+<div class="item">
+  <div class="head">
+    <div class="no">1</div>
+    <div>
+      <h3>成片区段条 + 选段重拍</h3>
+      <div class="sub">把「第 3 秒那个镜头不对」变成两次点击</div>
+    </div>
+    <div class="badges">
+      <span class="tag p0">P0 先做</span>
+      <span class="tag newapi">需 1 个新接口</span>
+    </div>
+  </div>
+  <div class="body">
+
+    <div class="blk">
+      <div class="lbl">LibTV 的交互</div>
+      <p>v1.0（2026-09-11）上线「片段重拍」：<b>毫秒级时间戳精准定位</b>，在时间轴预览里自由选择一个或多个片段，用文字描述这一段要改成什么，只重拍所选段，其余不动。它把「重拍」从「回画布找节点」变成了「在成片上指哪打哪」。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">我们的落点</div>
+      <p><a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/DirectorPage.tsx#L538-L560">DirectorPage.tsx</a> 的「成片预览」面板 + 片段列表（<code>director-clip-list</code>，L1006-L1030）。现有 <code>MergePreview.clipSeconds</code>（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/types.ts#L313-L324">types.ts#L313-L324</a>）已经给出逐段时长——段条所需的数据已经在手上，不用新算。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">前端改法</div>
+      <ol>
+        <li><b>新增「成片区段条」组件</b> <code>FilmStrip</code>（放在 DirectorPage 内部或 <code>components/</code>）：<code>mergePreview</code> 成功后出现在预览面板正上方。按 <code>clipSeconds</code> 等比分配宽度，每段显示「镜号（拿不到就显示序号）+ 时长」，段与段之间留 6px 空隙表示转场（有转场时段间画一条 2px 斜线，颜色用 <code>--ink3</code>）。总宽固定，<b>不横向滚动</b>；超过 16 段时压缩成等宽并只显示数字。</li>
+        <li><b>选段</b>：单击选中一段（描边 <code>--brand</code>）；<b>Shift + 单击</b>连续多选，最多 3 段，第 4 段点击时置灰并 toast「一次最多重拍 3 段」。<b>不做拖动框选</b>——段条本身很窄，拖动与点选会互相打架。</li>
+        <li><b>选中后右侧栏切换</b>为「这一段」面板：显示该段所属镜号、当前资产缩略图、两个按钮「只重跑这一镜」「换用其它候选（打开镜头工作台并定位到该镜）」。</li>
+        <li><b>重跑</b>：点「只重跑这一镜」→ 调已有 <code>api.runShot(projectId, shotId, videoNodeId)</code>（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/api.ts#L560-L564">api.ts#L560-L564</a>）→ 段条上该段盖 45% 遮罩 + 转圈 + 小字「重跑中，其它段不受影响」→ 任务完成后自动重拉 <code>mergePreview</code>，新段闪一下高亮并 toast「第 7 镜已更新，成片已重算」。</li>
+        <li><b>映射不到镜号时</b>（用户自己导入的片段）：面板不显示「重跑」，改为一句说明「这段不是画布镜头，无法按镜补跑」+「去自由画布」链接。<b>不要禁用按钮了事</b>——要说清原因。</li>
+        <li><b>二次确认</b>：重跑会花钱，按钮上方加一行灰字「将重新生成 1 条视频（约 1 次调用）」；超过 1 段时写「将重新生成 N 条」。</li>
+        <li><b>键盘</b>：段条获得焦点后 ←/→ 切换段，Enter 打开右侧面板（与现有时间线快捷键风格一致）。</li>
+      </ol>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">后端</div>
+      <p><span class="tag newapi">需要</span> 一个只读接口，把「时间线里的资产」映射回「哪一镜」：</p>
+      <pre><code>POST /api/director/resolve-clips
+  body: { "assetIds": [12, 15, 19] }        // 当前时间线顺序
+  resp: [ { "index": 0, "assetId": 12,
+            "projectId": 3, "nodeId": "n_video_1",
+            "shotId": "s7", "shotNo": "7" } ]  // 不是镜头来的 → shotId 为 null</code></pre>
+      <p class="note">补跑不新增接口：<code>api.runShot</code> 已在用（镜头工作台调的就是它）。</p>
+    </div>
+
+    <div class="ac">
+      <div class="lbl">优先级与验收</div>
+      <ul>
+        <li>P0。段条在 12 段成片上正确等比分宽，段间转场标记数与 <code>transitionSeconds &gt; 0</code> 的段数一致。</li>
+        <li>选中第 7 段 → 点「只重跑这一镜」→ 任务完成后成片仍是 12 段、镜号 1→12 顺序不变、只有第 7 段换了资产（与 CHANGELOG v2.3.0 的按镜合并口径一致）。</li>
+        <li>导入的非镜头片段：不出现「重跑」按钮，出现原因说明；点击「去自由画布」能跳到对应路由。</li>
+        <li>框选第 4 段：第 4 段不进入选中态，出现上限 toast，已选的 3 段不被清空。</li>
+        <li>键盘：Tab 进入段条，←/→ 移动选中项，Enter 打开右侧面板；焦点环始终可见。</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= 2 ================= -->
+<div class="item">
+  <div class="head">
+    <div class="no">2</div>
+    <div>
+      <h3>停顿 / 气口自动剪</h3>
+      <div class="sub">先列出来给人看，再决定剪不剪</div>
+    </div>
+    <div class="badges">
+      <span class="tag p0">P0 先做</span>
+      <span class="tag newapi">需 2 个新接口</span>
+    </div>
+  </div>
+  <div class="body">
+
+    <div class="blk">
+      <div class="lbl">LibTV 的交互</div>
+      <p>智能剪辑的「口播视频」：<b>去口水词、停顿、重复</b>，自动粗剪，再叠字幕花字（v1.0 更新记录；v1.5.1 继续优化）。它的做法是「给你一版剪好的」。</p>
+      <div class="quote">我们要反着做：<b>先给一版「可剪清单」，人勾完再执行</b>。原因是静音检测必然误伤戏剧性停顿，全自动剪会把表演剪坏——而剪坏这件事用户当场看不出来，回放才发现。</div>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">我们的落点</div>
+      <p><a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/DirectorPage.tsx#L913-L975">DirectorPage</a> 左侧源片时间线（<code>director-timeline</code> / <code>director-marks</code>）+ 右侧栏。与现有「去字幕」「补帧」「放大」同一套「产物是新资产、原片不动」的约定。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">前端改法</div>
+      <ol>
+        <li><b>右侧栏新增折叠区「智能修剪」</b>（与转场、字幕并列，默认收起，标题右侧带一个小圆点表示「可用的省时操作」）。</li>
+        <li><b>两个参数用分段按钮，不用滑块</b>：最短静音 <code>0.4s / 0.6s / 1.0s</code>；首尾保留 <code>0.1s / 0.2s / 0.3s</code>。默认 0.6s / 0.2s。参数改动后旧结果标记为「参数已改，需重新检测」（置灰结果列表，不自动重算，避免每次点都打后端）。</li>
+        <li><b>检测</b>：点「检测停顿」→ 加载态按钮内转圈 → 返回后：时间线上把可剪区间画成 <b>半透明红色斜纹块</b>（用 CSS repeating-linear-gradient，不要引入画布绘制）；右侧列出「可剪 6 段 · 共 8.4 秒」，每行：<code>00:12.4 → 00:13.1（0.7s）</code> + 一个试听按钮（把视频 seek 到 <code>start-0.3</code> 播放到 <code>end+0.3</code>）+ 复选框（默认全选）。</li>
+        <li><b>应用</b>：底部「剪掉所选 6 段（省 8.4 秒）」主按钮 → 执行中禁用整块 → 完成后 toast「已生成修剪版：短了 8.4 秒」，并把新资产插入右侧视频列表顶部（沿用放大/补帧的插入逻辑）。<b>不自动替换时间线上的原片</b>，让用户自己决定用哪条。</li>
+        <li><b>空态要分两种</b>：① 没检测到静音 → 「这段音频没找到 ≥0.6 秒的静音，可以试试把阈值调到 0.4 秒」；② 视频没有音轨 → 「这段没有音轨，检测不了停顿」（不要给一个点了没反应的按钮）。</li>
+        <li><b>切换源片时</b>清空检测结果与斜纹块，不要带着上一段的结果显示。</li>
+      </ol>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">后端</div>
+      <p><span class="tag newapi">需要</span> 两个（检测必须独立且零成本，否则用户不敢点）：</p>
+      <pre><code>POST /api/director/silence-scan
+  body: { "assetId": 31, "minSilence": 0.6, "padding": 0.2 }
+  resp: { "segments": [ { "start": 12.4, "end": 13.1 } ],
+          "totalTrimSeconds": 8.4, "hasAudio": true }
+
+POST /api/director/silence-apply
+  body: { "assetId": 31, "segments": [...], "padding": 0.2 }
+  resp: { "asset": { ...新资产... } }</code></pre>
+    </div>
+
+    <div class="ac">
+      <div class="lbl">优先级与验收</div>
+      <ul>
+        <li>P0。0.6s 阈值下对一条 30s 口播片检测出的段数，与 <code>ffmpeg -af silencedetect</code> 命令行结果一致（差 1 段以内视为通过，边界吸附误差可接受）。</li>
+        <li>未检测时「应用」按钮不存在（不是置灰）；检测后取消全选，「应用」按钮同步置灰并显示「已选 0 段」。</li>
+        <li>应用后：原资产仍在列表且可播放，新资产时长 = 原时长 − 所选段总时长（误差 ≤ 0.2s）。</li>
+        <li>无音轨视频：不出现「检测停顿」入口，或点击后给明确文案，不出现空白结果区。</li>
+        <li>试听按钮播放区间为 <code>start-0.3 ~ end+0.3</code>，播放中再次点击即停止（不叠音）。</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= 3 ================= -->
+<div class="item">
+  <div class="head">
+    <div class="no">3</div>
+    <div>
+      <h3>大画布性能模式</h3>
+      <div class="sub">不追 5000 节点，只保证 300 节点不卡</div>
+    </div>
+    <div class="badges">
+      <span class="tag p0">P0 先做</span>
+      <span class="tag noapi">无需后端</span>
+    </div>
+  </div>
+  <div class="body">
+
+    <div class="blk">
+      <div class="lbl">LibTV 的交互</div>
+      <p>官方称桌面端单张画布铺满 5000 个节点仍流畅，v1.5 也专门修了「数千节点卡顿」与「偶尔丢节点」（<b>产品介绍口径，无独立验证</b>）。它的交互取向是「不给用户选择，直接优化到不卡」。</p>
+      <div class="quote">我们不跟这个数字（roadmap 已定不做 3D/实时渲染军备），但有一件事必须先补：<b>300 节点以上的拖动帧率至今没测过</b>（roadmap 原话「需要真人在浏览器里拖，脚本量不出来」）。性能模式是把这个风险兜住的最低成本手段。</div>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">我们的落点</div>
+      <p><a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/CanvasPage.tsx#L4381">CanvasPage 工具栏</a> + 节点缩略图 + 状态轮询（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/CanvasPage.tsx#L3622-L3643">L3622-L3643，当前 3 秒一次</a>）。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">前端改法</div>
+      <ol>
+        <li><b>自动触发</b>：<code>nodes.length &gt; 200</code> 时，画布顶部浮出一条可关闭的浅色提示条：「节点较多（238），已开启性能模式 · 缩略图按需加载 · <u>关闭</u>」。关闭后写入 <code>prefs</code>（项目级记忆，不要全局关掉，换项目还要生效）。</li>
+        <li><b>性能模式下做四件事</b>（只做这四件，不要顺手改渲染管线）：① 节点缩略图改为占位块，仅当 <code>zoom ≥ 0.6</code> 且节点在视口内才请求真实图；② 关闭 <code>fitView</code> 与节点入场过渡动画（<code>transition: none</code>）；③ 状态轮询从 3s 放慢到 6s，并在工具栏显示「状态 6s 刷新」；④ 连线不渲染标签文字。</li>
+        <li><b>常驻指示</b>：工具栏右侧加一个小徽标「性能模式 · 238 节点」，点击弹出说明（一句话讲清放慢了哪四项、怎么关）。</li>
+        <li><b>不能悄悄改变结果</b>：缩略图未加载时节点必须显示「类型图标 + 节点标题」，<b>不能出现空白方块</b>，否则用户会以为产物丢了。</li>
+        <li><b>手动开关</b>：提示条关闭后，徽标里仍可重新开启（否则用户误关就再也回不来）。</li>
+      </ol>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">后端</div>
+      <p><span class="tag noapi">不需要</span> 轮询间隔由前端控制；缩略图仍是现有 <code>thumbUrl()</code>（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/api.ts#L137">api.ts#L137</a>）。</p>
+    </div>
+
+    <div class="ac">
+      <div class="lbl">优先级与验收</div>
+      <ul>
+        <li>P0。在 300 节点样本画布上开性能模式，用 Chrome Performance 录制 10 秒拖动：<b>long task（&gt;50ms）不超过 5 次</b>，主观拖动跟手；关掉性能模式作为对照，两组数据一并记进 CHANGELOG。</li>
+        <li>缩略图网络请求数：全览（zoom 0.3）时从「每节点一次」降到 ≤ 视口内可见节点数；滚到某节点时该节点 300ms 内出图。</li>
+        <li>首开与保存耗时不得比现基线（16.3ms / 23.6ms）变差；性能模式开关状态在刷新后保持。</li>
+        <li>提示条只出现一次（关掉后刷新不再弹），但徽标常驻可重开。</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= 4 ================= -->
+<div class="item">
+  <div class="head">
+    <div class="no">4</div>
+    <div>
+      <h3>移动端「跑 / 审 / 改」轻页面</h3>
+      <div class="sub">手机只做三件事，不搬画布</div>
+    </div>
+    <div class="badges">
+      <span class="tag p0">P0 先做</span>
+      <span class="tag noapi">复用现有接口</span>
+    </div>
+  </div>
+  <div class="body">
+
+    <div class="blk">
+      <div class="lbl">LibTV 的交互</div>
+      <p>移动端 12-01 上线（现 1.2.4 / 12-19），官方 Slogan「无限画布，装进口袋」，但真正被验证的高频动作只有三个：<b>对话创作（含语音输入）、审片收片、多端接力</b>（「手机下达任务，电脑继续精修」）。极端反例也有记录：媒体实测认为画布移植「两边都不讨好」——普通用户看不懂风格/配色/构图，专业用户嫌来回切面板。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">我们的落点</div>
+      <p>新建 <code>frontend/src/pages/MobilePage.tsx</code>，路由 key <code>mobile</code>（在 <a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/App.tsx#L61-L62">App.tsx 的 KNOWN_ROUTES</a> 注册，<b>不进默认导航</b>，由窄屏首页顶部按钮 + 直接访问 <code>#/mobile</code> 进入）。复用 <code>api.listTasks</code>、<code>api.listShots</code>、<code>api.runShot</code>、<code>api.setShotPick</code>。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">前端改法</div>
+      <ol>
+        <li><b>三 Tab 顶栏</b>：进行中 / 待审 / 已完成，用现有 <code>.segmented</code> 样式（触控高度 44px）。默认落在「进行中」，右上角一个圆形刷新按钮 + 下拉刷新。</li>
+        <li><b>任务卡</b>：整卡宽度、16:9 封面（视频用首帧 <code>thumbUrl</code>）、下面一行「第 7 镜 · 还在跑 62%」或「第 7 镜 · 3 条候选」。<b>进行中的卡不做任何操作</b>，只显示进度——手机上取消任务是个危险的误触。</li>
+        <li><b>待审卡</b>：左右滑动<b>不做操作</b>，只放两个 44px 高的大按钮：「通过」「重跑」。通过调 <code>setShotStatus</code>，重跑调 <code>runShot</code>；点完卡片保留在原位 600ms 并标绿，再淡出（让人看见自己刚做了什么）。</li>
+        <li><b>候选查看更多</b>：卡片底部「3 条候选」点开全屏浮层，横向翻页（每条一屏，底部圆点），当前页一个「选用这条」按钮 → <code>setShotPick</code>。</li>
+        <li><b>改一句</b>：浮层里底部固定输入条（多行，最多 4 行自动撑高）+ 发送。发送后<b>不跳页</b>，卡片变成「已提交，等待生成」，返回列表。</li>
+        <li><b>语音</b>：输入条右侧麦克风<b>仅当</b> <code>window.SpeechRecognition || window.webkitSpeechRecognition</code> 存在时渲染；长按说话（按住时按钮脉动 + 显示「松手结束」），松手把识别结果<b>追加</b>进输入框而不是替换（用户可能已经打了半句）。识别失败 → toast「没听清，再试一次」，不写脏文本。</li>
+        <li><b>接力条</b>：页面顶部固定一行「当前项目：<i>项目名</i> · 在电脑上继续 →」，点击显示一个 6 位短码提醒「在电脑端打开同一地址即可接着改」（单机自托管，不做扫码/云同步）。</li>
+        <li><b>PWA 外壳</b>：新增 <code>frontend/public/manifest.webmanifest</code>（<code>display: standalone</code>、<code>theme_color</code> 沿用 <code>#7c3aed</code>、192/512 图标），<code>index.html</code> 加 <code>&lt;link rel="manifest"&gt;</code>。<b>本期不做 Service Worker</b>——缓存会让「一键更新」后的旧前端继续跑，代价大于收益；真推送等后续单独立项。</li>
+        <li><b>桌面端不给入口</b>：宽屏下访问 <code>#/mobile</code> 时，顶部显示一条「这是手机端页面，桌面端请用完整界面 →」，不重定向（避免用户被踢走）。</li>
+      </ol>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">后端</div>
+      <p><span class="tag noapi">不需要</span> 全部复用现有接口。唯一约束：<code>/mobile</code> 走的是同一套 <code>require_auth</code>，口令开启时必须能登录（复用 <code>LoginGate</code>），不能因为是轻页面就绕过。</p>
+    </div>
+
+    <div class="ac">
+      <div class="lbl">优先级与验收</div>
+      <ul>
+        <li>P0。375×812 视口下：三个 Tab 单手可点，任务卡无横向溢出，按钮 ≥44px。</li>
+        <li>「待审」里点「通过」→ 切到「已完成」能看到该镜状态为已通过；刷新页面后仍然一致（落库，不是本地状态）。</li>
+        <li>候选浮层：翻到第 3 条点「选用这条」→ 回到列表该卡显示「已选第 3 条」，且画布端定稿同步（同一份数据）。</li>
+        <li>浏览器不支持语音识别时，麦克风按钮<b>不渲染</b>，输入条不留空位；支持时松手文字追加而非覆盖。</li>
+        <li>「添加到主屏幕」后以 standalone 打开，无浏览器地址栏，首屏 2 秒内出现任务列表（本地网络）。</li>
+        <li>桌面宽屏打开 <code>#/mobile</code> 不报错、不白屏，出现提示条与可用界面。</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= 5 ================= -->
+<div class="item">
+  <div class="head">
+    <div class="no">5</div>
+    <div>
+      <h3>模板跟拍：参考视频 + 槽位替换</h3>
+      <div class="sub">把「会写提示词才能做」降成「有素材就能做」</div>
+    </div>
+    <div class="badges">
+      <span class="tag p1">P1 后做</span>
+      <span class="tag newapi">需 2 个新接口</span>
+    </div>
+  </div>
+  <div class="body">
+
+    <div class="blk">
+      <div class="lbl">LibTV 的交互</div>
+      <p>v1.5.1「元素替换-一键复刻爆款」：<b>沿用原视频的动作与镜头，替换角色、场景或画面元素</b>；移动端把它做成一排模板卡（电商种草 / 营销推广 / 生活记录 / 音乐玩法），点「做同款」→ 系统已经填好参考视频、角色图与提示词，用户只需把素材换成自己的。实测体验是「替换素材即可出片」。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">我们的落点</div>
+      <p><a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/PromptsPage.tsx#L218">PromptsPage</a>（现有「提示词库」，只在页内加 Tab，不改导航）+ <a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/CanvasPage.tsx">CanvasPage</a> 的铺链能力。底层已有「全能参考」视频模式（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/registry/canvas_nodes.py#L24-L28">canvas_nodes.py#L24-L28</a>）与 36 个提示词模板。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">前端改法</div>
+      <ol>
+        <li><b>PromptsPage 顶部加两个 Tab</b>：「提示词（36）/ 模板」。模板卡为竖版 3:4：封面用参考视频首帧、标题、一行「填充 3 个素材 · 1 段 5 秒」、右上角「套用」。空态写明「模板保存在本机，不联网、不上传」。</li>
+        <li><b>套用 = 三步向导</b>（用 <code>Dialog</code>，每步一屏，底部「上一步 / 下一步」）：
+          <ul>
+            <li>① <b>填素材</b>：按槽位逐项选择，槽位标签就是提示词里的占位名（如「主角」「场景」）。选择器<b>新做一个 <code>AssetRefPicker</code></b>（照 <a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/components/AudioRefPicker.tsx">AudioRefPicker</a> 的交互改：只筛图片、显示最近 12 张 + 搜索 + 上传）。选到资产卡时显示「资产卡 · 固定形象」徽标。</li>
+            <li>② <b>选模型</b>：只列<b>已接入且支持参考视频</b>的视频模型；一个都没有时这一步显示「还缺一个支持参考视频的模型」+「去模型服务」，下一步禁用。</li>
+            <li>③ <b>确认</b>：一句话说明会生成什么（「1 个参考视频节点 + 1 个图片节点 + 1 段 5 秒视频」），主按钮「生成到画布」。</li>
+          </ul>
+        </li>
+        <li><b>成功后的落点</b>：跳转到画布并<b>选中新节点</b>（视口居中 + 该节点浮框打开），不要只 toast 一句「已创建」。</li>
+        <li><b>槽位没填完</b>：「下一步」置灰，并在未填槽位旁标红点；不要允许生成后再报错。</li>
+        <li><b>风险提示写进界面</b>：模板页脚一行灰字「模板只替换你提供的素材；参考视频的版权由你负责」——这句是为了合规，不要省。</li>
+      </ol>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">后端</div>
+      <p><span class="tag newapi">需要</span> 两个（对应 roadmap 第 3 步「版本化节点组与本地工作流表单」）：</p>
+      <pre><code>GET  /api/templates                 → [ { id, title, coverAssetId, slots:[{key,label,kind}],
+                                          modelHint, duration, referenceAssetId } ]
+POST /api/templates/{id}/apply
+  body: { "slots": { "主角": 41, "场景": 52 }, "modelKey": "seedance-2.5", "title": "我的同款" }
+  resp: { "projectId": 9, "nodeId": "n_video_7", "created": true }</code></pre>
+      <p class="note">依赖资产卡：槽位若绑到资产卡（跨项目复用），需要 <code>asset_cards</code> 先生效；否则先用普通资产 id。</p>
+    </div>
+
+    <div class="ac">
+      <div class="lbl">优先级与验收</div>
+      <ul>
+        <li>P1（依赖资产卡）。选一个模板 → 填 3 个槽位 → 生成 → 画布上出现 3 个已连好线的节点，且新节点处于选中态、视口已居中。</li>
+        <li>未填完槽位时「下一步」置灰且点击有解释；一个支持参考视频的模型都没有时，第 ② 步显示原因与跳转，不出现可选空下拉。</li>
+        <li>生成的视频节点参数为「全能参考」模式，参考视频与 3 张槽位图都已挂上（打开浮框可核对），无需用户再手动连线。</li>
+        <li>模板页在断网（模型服务不可用）时仍能打开并展示模板（本地数据），只在第 ② 步提示不可用。</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<!-- ================= 6 ================= -->
+<div class="item">
+  <div class="head">
+    <div class="no">6</div>
+    <div>
+      <h3>本地素材直连（只读优先）</h3>
+      <div class="sub">让硬盘里的素材直接出现在资产库，而不是先上传一遍</div>
+    </div>
+    <div class="badges">
+      <span class="tag p2">P2 后做</span>
+      <span class="tag newapi">需 4 个新接口</span>
+    </div>
+  </div>
+  <div class="body">
+
+    <div class="blk">
+      <div class="lbl">LibTV 的交互</div>
+      <p>桌面端左栏「资产库 → 本地资产 → 连接」→ 选一个本地文件夹或 NAS 盘：素材<b>立刻</b>出现在侧栏（媒体实测「连上传进度条都没有」），按住就能拖进画布；后续生成的图片视频自动写回该目录，不占系统盘；同一目录可跨项目调取，团队挂同一个 NAS 即为同源。</p>
+      <div class="quote">先说清一个限制：我们是 WebView2 壳，<b>前端拿不到系统文件选择器</b>。所以「选文件夹」这一步必须由后端弹（Windows 下可调系统对话框）或由用户手填路径——界面要为此设计，而不是画一个永远点不开的「浏览…」。</div>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">我们的落点</div>
+      <p><a href="file:///workspace/xiaoma-ai-studio-imc73bgo/frontend/src/pages/AssetsPage.tsx#L88-L123">AssetsPage</a> 页头与网格。现状是「上传即落库」（<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/backend/app/services/storage.py#L77-L87">storage.py#L77-L87</a>），只有图片能上传（L57-L62）。</p>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">前端改法</div>
+      <ol>
+        <li><b>入口只在桌面端出现</b>：页头 segmented 左边加一段「本机 / 上传」，仅当运行在桌面壳里时显示（读现有 app-info 的安装方式）。Web 端不显示，不做点了报错的按钮。</li>
+        <li><b>接入面板</b>：点「接入文件夹」→ 弹窗内一个路径输入框 + 「验证」：验证后显示「找到 128 个可用文件（图片 96 / 视频 32）」，再「保存」。<b>不要做成目录浏览器的替代品</b>——一次只接一个根目录。</li>
+        <li><b>目录树</b>：左栏 240px，文件夹懒加载（点开才请求），只显示支持的扩展名；文件项显示 24×24 缩略图占位 + 文件名，缩略图进入视口才请求。</li>
+        <li><b>拖拽</b>：文件项可拖（HTML5 drag，<code>dataTransfer</code> 带 <code>localPath</code>），拖到画布参考图槽位或图片页参考区即挂上；<b>拖拽不可用时提供「引用」按钮</b>（触屏与部分 WebView 拖拽会失效）。</li>
+        <li><b>失效状态</b>要具体：文件被外部删除 → 卡片盖「文件已不在」+ 「移除引用」；整根目录不可用（拔盘/断网）→ 顶部黄条「D:\shots 不可用，可能未插盘」+「重试连接」，<b>不删任何记录</b>。</li>
+        <li><b>明确写「只读」</b>：本期不把产物写回本地，界面上一行灰字「生成结果仍保存在工坊数据目录」——避免用户以为已经接管了硬盘目录。</li>
+      </ol>
+    </div>
+
+    <div class="blk">
+      <div class="lbl">后端</div>
+      <p><span class="tag newapi">需要</span> 四个（安全评审通过后再动工）：</p>
+      <pre><code>GET  /api/local-roots                  → [ { id, path, available, fileCount } ]
+POST /api/local-roots                  body: { path }         // 校验 + 落白名单
+GET  /api/local-assets?root=&path=     → [ { name, ext, size, mtime } ]
+GET  /api/local-thumb?path=&sig=&exp=   // 缩略图，带签名与有效期</code></pre>
+      <p class="note">硬性要求：根目录白名单、绝对路径规范化、拒绝符号链接逃逸、缩略图缓存落在 data 目录；生成节点接受 <code>localRef</code> 时只读不写。</p>
+    </div>
+
+    <div class="ac">
+      <div class="lbl">优先级与验收</div>
+      <ul>
+        <li>P2（等安全评审）。接入一个含 100+ 图片的目录：<b>无上传动作</b>，列表 1 秒内出现前 30 项，滚动继续懒加载；缩略图不阻塞列表渲染。</li>
+        <li>拖一张本地图到画布图片节点的参考槽位，该节点浮框显示「本机：xxx.png」并可正常生成；刷新页面后引用仍在。</li>
+        <li>拔掉移动硬盘后打开页面：出现目录不可用提示，已有引用不丢失；重新插回点「重试连接」恢复。</li>
+        <li>安全：路径里带 <code>..</code>、指向 <code>C:\Windows</code> 之外符号链接、白名单外目录，接口一律拒绝并返回可读原因（不是 500）。</li>
+        <li>Web 端（非桌面壳）页面完全不出现「本机」入口。</li>
+      </ul>
+    </div>
+
+  </div>
+</div>
+
+<h2>2 · 建议的开工顺序</h2>
+<div class="card">
+  <ol>
+    <li><b>③ 性能模式</b>——纯前端、当天能看到效果，先把 300 节点的性能风险变成一组可引用的数据。</li>
+    <li><b>① 段条 + 选段重拍</b>——数据都现成，只等一个只读映射接口；完成后「改第 7 镜」的主叙事才真正闭环到成片。</li>
+    <li><b>② 停顿/气口</b>——与 ① 同一个页面，交互模式（检测 → 列表 → 勾选 → 生成新资产）可以复用，放一起做最省。</li>
+    <li><b>④ 移动端轻页面</b>——不依赖后端，可以和上面并行；PWA manifest 顺手就能加。</li>
+    <li><b>⑤ 模板跟拍</b>——等资产卡的数据结构定下来再动。</li>
+    <li><b>⑥ 素材直连</b>——等安全评审，前端先出「接入面板 + 目录树」的静态交互稿，不写假数据实现。</li>
+  </ol>
+  <p class="note" style="margin-bottom:0">每条的验收口径都写成了可勾选的条件，未达成不进版本；性能类（③）与兼容类（⑥）必须把实测数字写进 CHANGELOG，而不是只写「已优化」。</p>
+</div>
+
+<footer>
+  <p>本清单只描述前端交互改法，未修改任何代码。LibTV 侧事实均引自调研报告并标注了版本与日期；其中「5000 节点流畅」为产品介绍口径，已标注待核实，不作为我们的目标值。</p>
+  <p>配套报告：<a href="file:///workspace/xiaoma-ai-studio-imc73bgo/docs/libtv-research-2026-12.html">LibTV 竞品调研（2026-12）</a></p>
+</footer>
+
+</div>
+</body>
+</html>
