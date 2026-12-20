@@ -413,6 +413,8 @@ input, textarea, select { font-family: inherit; }
 .canvas-toolbar-title { display: flex; align-items: center; gap: 7px; font-weight: 700; font-size: 14px; flex: 1; }
 .canvas-dirty { font-style: normal; font-size: 11px; color: var(--warning); background: rgba(234, 179, 8, 0.12); padding: 2px 8px; border-radius: 999px; }
 .canvas-toolbar-actions { display: flex; gap: 8px; }
+/* 性能模式开关：开启后保持高亮，让用户一眼知道当前画布在「省性能」状态 */
+.canvas-perf-toggle.on { color: var(--primary); background: var(--primary-soft); border-color: var(--primary-border); }
 
 /* 保存冲突：另一个标签页已经写过这份画布，停下来让人选「重新加载」还是「以本地为准」 */
 .canvas-conflict {
@@ -1300,6 +1302,19 @@ input, textarea, select { font-family: inherit; }
 .canvas-flow .react-flow__controls-button { background: var(--surface); border-bottom: 1px solid var(--border); color: var(--text-2); width: 26px; height: 26px; }
 .canvas-flow .react-flow__controls-button:hover { background: var(--surface-2); }
 .canvas-flow .react-flow__controls-button svg { fill: currentColor; }
+
+/*
+ * 大画布性能模式：视野外节点已由 ReactFlow 的 onlyRenderVisibleElements 跳过，
+ * 这里再去掉节点/连线的阴影、过渡与动画，减少拖动时的重绘与合成开销。
+ */
+.canvas-flow.perf-mode .canvas-node,
+.canvas-flow.perf-mode .canvas-node.selected { box-shadow: none; }
+.canvas-flow.perf-mode .canvas-node { transition: none; }
+.canvas-flow.perf-mode .react-flow__node,
+.canvas-flow.perf-mode .react-flow__edge { transition: none !important; }
+.canvas-flow.perf-mode .react-flow__edge-path,
+.canvas-flow.perf-mode .react-flow__connection-path { stroke-width: 1.2; animation: none !important; }
+.canvas-flow.perf-mode .react-flow__controls { box-shadow: none; }
 .theme-toggle {
   display: flex; align-items: center; justify-content: space-between;
   padding: 8px 12px; border-radius: var(--radius-sm);

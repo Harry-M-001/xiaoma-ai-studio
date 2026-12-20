@@ -20,6 +20,7 @@ const K = {
   palette: "xm_canvas_palette",
   chainLevel: "xm_canvas_chain_level",
   thumb: "xm_canvas_thumb",
+  perfMode: "xm_canvas_perf_mode",
   setupDismissed: "xm_setup_dismissed",
   draftPrompt: "xm_draft_prompt",
   draftFirstFrame: "xm_draft_first_frame",
@@ -153,6 +154,15 @@ export const prefs = {
         return Number.isFinite(v) && v >= min && v <= max ? v : null;
       }) ?? fallback,
     set: (v: number) => writeRaw(K.thumb, String(v)),
+  },
+
+  /**
+   * 大画布性能模式：关闭节点/连线的阴影与动画，并把状态轮询放宽到 6 秒。
+   * 默认关（返回 null 时页面按 false 处理），只有用户主动打开才生效。
+   */
+  perfMode: {
+    get: () => read(K.perfMode, FLAG("1", "0")),
+    set: (v: boolean) => writeRaw(K.perfMode, v ? "1" : "0"),
   },
 
   setupDismissed: {

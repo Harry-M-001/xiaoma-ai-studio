@@ -58,6 +58,7 @@ import {
   Wand2,
   Workflow as WorkflowIcon,
   X,
+  Zap,
 } from "lucide-react";
 import { api, ApiError, thumbUrl } from "../api";
 import ShotWorkbench from "../components/ShotWorkbench";
@@ -3095,6 +3096,9 @@ function CanvasInner({
   /** 刚切过产物版本：自动保存落库后要补刷一次节点状态（见 NodePanelCtx.pickVersion） */
   const versionSwitchPending = useRef(false);
   const [paletteOpen, setPaletteOpen] = useState(() => prefs.paletteOpen.get() ?? true);
+  // 大画布性能模式：关闭节点/连线阴影与动画，状态轮询放宽到 6 秒。
+  // 只影响画布表现，不改变文档内容；刷新后沿用上次选择。
+  const [perfMode, setPerfMode] = useState(() => prefs.perfMode.get() ?? false);
   // 自动链档位：铺多远（记忆上次选择，避免每次都要重选）。
   // 只认当前版本真实存在的档位——老版本的 key 可能已经没了
   const [chainLevel, setChainLevel] = useState<string>(
@@ -3109,6 +3113,11 @@ function CanvasInner({
   const togglePalette = useCallback((open: boolean) => {
     setPaletteOpen(open);
     prefs.paletteOpen.set(open);
+  }, []);
+
+  const togglePerfMode = useCallback((on: boolean) => {
+    setPerfMode(on);
+    prefs.perfMode.set(on);
   }, []);
 
   // 输入框聚焦时按 Backspace/Delete 不冒泡到 ReactFlow，防误删节点
@@ -3193,7 +3202,7 @@ function CanvasInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, reloadKey]);
 
-  // 有运行中节点时轮询状态
+  // 有运行中节点时轮询状态。性能模式下放宽到 6 秒，减少大画布上的无谓重渲染。
   useEffect(() => {
     if (!loaded) return;
     const hasRunning = Object.values(statusMap).some(
@@ -3207,9 +3216,9 @@ function CanvasInner({
       } catch {
         /* 轮询失败忽略 */
       }
-    }, 2500);
+    }, perfMode ? 6000 : 2500);
     return () => clearTimeout(t);
-  }, [statusMap, loaded, projectId]);
+  }, [statusMap, loaded, projectId, perfMode]);
 
   const refreshStatus = useCallback(async () => {
     const st = await api.canvasStatus(projectId);
@@ -3640,7 +3649,7 @@ function CanvasInner({
         }
         await refreshStatus();
       })();
-    }, 3000);
+    }, perfMode ? 6000 : 3000);
   };
 
   /**
@@ -4375,6 +4384,13 @@ function CanvasInner({
     [assets, assetKind]
   );
 
+  // 性能模式下连线不渲染标签：标签会让每条边多一次文字布局，
+  // 大画布拖动时这笔开销并不值当；关闭性能模式时行为与原来完全一致。
+  const displayEdges = useMemo(
+    () => (perfMode ? edges.map((e) => (e.label ? { ...e, label: undefined } : e)) : edges),
+    [edges, perfMode]
+  );
+
   return (
     <div className="page canvas-page">
       <PanelCtx.Provider value={panelCtx}>
@@ -4440,6 +4456,19 @@ function CanvasInner({
             </button>
             <button className="btn btn-ghost btn-sm" onClick={refreshStatus} title="刷新节点状态">
               <RefreshCw size={14} />
+            </button>
+            <button
+              className={`btn btn-ghost btn-sm canvas-perf-toggle${perfMode ? " on" : ""}`}
+              onClick={() => togglePerfMode(!perfMode)}
+              aria-pressed={perfMode}
+              title={
+                perfMode
+                  ? "性能模式已开启：节点/连线无阴影与动画、连线不显示标签、状态轮询放宽到 6 秒；再点一次恢复"
+                  : "大画布性能模式：关闭节点/连线阴影与动画、连线标签，并把状态轮询放宽到 6 秒"
+              }
+            >
+              <Zap size={14} />
+              性能模式
             </button>
             <button
               className="btn btn-ghost btn-sm"
@@ -4616,7 +4645,7 @@ function CanvasInner({
           )}
 
           <div
-            className="canvas-flow"
+            className={`canvas-flow${perfMode ? " perf-mode" : ""}`}
             ref={wrapper}
             onDoubleClick={onPaneDoubleClick}
           >
@@ -4632,7 +4661,7 @@ function CanvasInner({
             {loaded && (
               <ReactFlow
                 nodes={nodes}
-                edges={edges}
+                edges={displayEdges}
                 nodeTypes={NODE_TYPES}
                 onNodesChange={(c) => {
                   onNodesChange(c);
